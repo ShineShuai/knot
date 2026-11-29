@@ -6,6 +6,8 @@ import { Emitter } from './util/emitter.js';
 import { PROTOCOL } from './version.js';
 import { DeviceSeen, levelGate } from './chat/device-seen.js';
 import { REPLACE_LEVEL } from './crypto/chain.js';
+import { MARKER, commitProtect, prepareProtect, proofText } from './crypto/protect.js';
+import { makeSafetyCode } from './crypto/safety-code.js';
 import { fromB64u, toB64u } from './util/bytes.js';
 import { saveSettings } from './config.js';
 import { newBoxKey } from './crypto/box.js';
@@ -149,7 +151,9 @@ export class AppModel extends Emitter {
     const aliases = this.sync.aliases;
     const [root, own] = [this.#rootPub, this.#ownPub];
     const [online, now] = [this.#onlinePubs(), Date.now()];
-    const rows = [{ pub: root, alias: aliases.get(root) ?? '', original: true, self: root === own }];
+    // a protected account has no original device: its root key is gone from every device
+    const rows = this.isProtected ? []
+      : [{ pub: root, alias: aliases.get(root) ?? '', original: true, self: root === own }];
     for (const pub of new Set([...aliases.keys(), own, ...this.#restored.keys()])) {
       if (pub === root) continue;
       const known = this.#restored.get(pub)?.name; // a restored device may be seen before its alias
@@ -174,6 +178,40 @@ export class AppModel extends Emitter {
    *  the new chain says. { ok, behind: [key], unknown: [key] } (see levelGate). */
   replaceGate({ keep = null, level = REPLACE_LEVEL } = {}) {
     return levelGate(this.deviceRows().filter((row) => !keep || keep.includes(row.pub)), level);
+  }
+
+  /** Is this device a device of a protected account (its certificate is of the chain)? */
+  get isProtected() { return this.identity.cert?.g !== undefined; }
+
+  /** The proof of this account: the statements of its chain, as text (empty: not protected). */
+  get accountProof() { return proofText(this.identity.chain ?? []); }
+
+  /** Protect the account (design 5.1) on its original device: make a safety code, sign statement
+   *  1 with the device's own key, give the device a key of its own and erase the root key. The
+   *  device must be restarted afterwards (`reload`: the rooms publish the statement then).
+   *  `passphrase`: the person's own (at least 8 characters) or null for none. `keep`: the keys
+   *  of the linked devices that stay valid (default all). Every device kept must report protocol
+   *  level REPLACE_LEVEL (`level`, for tests). Resolves to { code, proof, member, reload }; the
+   *  code is shown once and kept nowhere. */
+  async protectAccount({ passphrase, keep = null, level = REPLACE_LEVEL } = {}) {
+    if (this.identity.cert) throw new Error('Only the original device can protect the account');
+    const others = this.deviceRows().filter((r) => !r.self).map((r) => r.pub);
+    const kept = keep ?? others;
+    if (!kept.every((pub) => others.includes(pub))) throw new Error('Not a device of this account');
+    const gate = this.replaceGate({ keep: [...kept, this.#ownPub], level });
+    if (!gate.ok) throw Object.assign(new Error('Some devices must be updated first'), { gate });
+    const alias = (this.sync.alias(this.#ownPub) || suggestAlias() || 'device').slice(0, ALIAS_MAX);
+    // above every stamp the root key wrote here: from it on, the root key counts for nothing
+    const ms = Math.max(Date.now(), ...[...this.rooms.values()].map((r) => r.hlc.ms)) + 1;
+    const code = await makeSafetyCode();
+    const made = await prepareProtect(this.identity, {
+      code, passphrase, keep: kept.map((pub) => fromB64u(pub)), alias, ms,
+    });
+    await this.kv.put(MARKER, made.marker);
+    await commitProtect(this.kv);
+    this.identity.erase();
+    const proof = proofText([made.statement]);
+    return { code: code.text, proof, member: made.member, reload: true };
   }
 
   /** Give a device an alias of the person's choice (any of our devices may rename any). A taken
@@ -819,6 +857,10 @@ export class AppModel extends Emitter {
     });
     room.start();
     this.rooms.set(room.id, room);
+    // a protected account's rooms all hold its chain (and a room joined later gets it too)
+    if (this.identity.chain?.length) {
+      await room.publishChain(this.identity.chain).catch((err) => console.error('chain', err));
+    }
     return room;
   }
 

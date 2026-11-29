@@ -36,6 +36,13 @@ export async function keepHash(devicePub) {
   return (await sha256(devicePub)).subarray(0, 16);
 }
 
+/** The `keep` list for these device keys: their hashes, sorted, no duplicates. */
+export async function keepList(devicePubs) {
+  const hashes = await Promise.all(devicePubs.map(keepHash));
+  hashes.sort(compare);
+  return hashes.filter((h, i) => i === 0 || compare(hashes[i - 1], h) !== 0);
+}
+
 /** Does this statement end the chain (no successor key)? */
 export const isEnd = (statement) => equalBytes(statement.t, NO_KEY);
 
@@ -145,6 +152,15 @@ export async function verifyChain(r, statements, { cache = null, budget = null }
     chain.ended = isEnd(st);
   }
   return { ok: true, chain };
+}
+
+/** The `end` statement after `chain` (what `verifyChain` gave), signed by `signer`, the Identity
+ *  of the chain's last account key: nobody speaks for the account afterwards. Resolves to
+ *  { bytes, hash }. */
+export function makeEnd(signer, chain, { ms = Date.now() } = {}) {
+  return makeStatement(signer, {
+    r: chain.r, n: chain.statements.length + 1, prev: chain.head, t: NO_KEY, ms, keep: [],
+  });
 }
 
 /** The first statement after generation `k` that drops the device with this key: { j, ms }, or

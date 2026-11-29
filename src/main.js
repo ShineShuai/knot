@@ -2,6 +2,7 @@
 import { iceServersFrom, loadSettings } from './config.js';
 import { applyDelegation } from './crypto/delegation.js';
 import { loadIdentity } from './crypto/identity.js';
+import { commitProtect } from './crypto/protect.js';
 import { IdbKV } from './store/kv.js';
 import { rankStun } from './net/ice-probe.js';
 import { BrokerHealth } from './net/broker-health.js';
@@ -36,6 +37,7 @@ async function boot() {
     return;
   }
   stage('identity');
+  await commitProtect(kv); // finishes a Protect that the page left half done
   const identity = await applyDelegation(await loadIdentity(kv), kv);
 
   const folder = new FolderBackup({ kv }); // a folder picked on an earlier visit, if any

@@ -78,3 +78,26 @@ used up the statement is held and tried again after two seconds.
 
 **Not yet.** The "late, old key" label, presence and the join lobby reading certificates of
 generation >= 1, and a device list that follows the chain.
+
+## Protect (an account's first statement)
+
+`src/crypto/safety-code.js` writes and reads the safety code (a version digit, 26 base32
+characters, 2 check characters, shown in groups of four) and makes the account key from it and
+the person's own passphrase (null: none): PBKDF2-SHA-256 (600,000 rounds for version 1, a table in
+the code, never read from a sheet), then HKDF for the key and for the rendezvous secret. The
+passphrase is read as NFKC, lowercase, trimmed, spaces made one, at least 8 code points.
+
+`src/crypto/protect.js` and `AppModel.protectAccount` protect an account on its original device:
+statement 1 is signed by the device's own key (the account id) and keeps the ticked linked
+devices; the device gets a key of its own with a certificate of generation 1 under the account
+key; the stored identity is replaced (that erases the root key from the store) and the in-memory
+root key is let go of. The steps are written down in one record (`protect`) first and finished at
+the next start (`commitProtect` in `main.js`), so a page that goes away half way leaves the device
+either as it was or protected. The code is shown once and kept nowhere; neither are the
+passphrase, the seed or the account key. The device restarts: its rooms then publish the
+statement (`Room.publishChain`, also for rooms joined later).
+
+Protect waits until every device kept reports protocol level `REPLACE_LEVEL` (6): in this
+version `PROTOCOL` is still 5, so the screen cannot offer it yet.
+
+`makeEnd` (chain.js) makes the `end` statement; nothing in the app uses it before the move flow.

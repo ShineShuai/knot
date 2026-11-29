@@ -168,3 +168,14 @@ test('a peer whose verification budget is used up gets pending, and is tried aga
   now += 1000;
   assert.equal(await status(account.statements[3]), 'new');
 });
+
+test('one statement added twice at once is held once, and is no fork of itself', async () => {
+  const { account } = await story(2);
+  const chains = new AccountChains({ perDay: 2 });
+  const [first, second] = await Promise.all([chains.add(account.statements[0]),
+    chains.add(account.statements[0])]);
+  assert.deepEqual([first.status, second.status].sort(), ['known', 'new']);
+  assert.deepEqual(chains.forks(), []);
+  assert.equal((await chains.add(account.statements[1])).status, 'new', 'it counted once');
+  assert.equal(chains.generation(root(account)), 2);
+});

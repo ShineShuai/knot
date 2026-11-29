@@ -115,6 +115,7 @@ export class Room extends Emitter {
   #parked = new Map();       // envelope id -> { env, at, root }: waiting for a chain we lack
   #parkTimer = null; #retryingParked = false; #parkedAgain = false; #chainHeardAt = 0;
   #chainAsked = new Map();   // root key -> when we last asked for its statements
+  #chainTurn = Promise.resolve(); // statements are taken in one at a time (see #inTurn)
   #looseBudget;              // verification budget for what has no link (brokers, history)
 
   static async open(opts) {
@@ -439,6 +440,9 @@ export class Room extends Emitter {
         this.#reassertRules();
       });
     }
+    // held messages are looked at again, with or without brokers (direct links answer too)
+    const askEvery = this.settings.chainAskMs ?? CHAIN_ASK_MS;
+    if (!this.removed) this.#every(askEvery, () => this.#askAgain());
     if (this.removed || !this.#brokersOn()) return;
     this.#openChannel();
     this.#announceEvery();
@@ -872,6 +876,22 @@ export class Room extends Emitter {
       if (held && Date.now() - held.ms < ACK_DUP_MS) this.#confirm(held);
       return false;
     }
+    // statements change what every other envelope is judged by: one at a time
+    if (env.kind === REPLACE) return this.#inTurn(() => this.#judge(env, source, gossip));
+    return this.#judge(env, source, gossip);
+  }
+
+  /** Run `fn` after the statements before it have been dealt with. The chain store has one
+   *  writer at a time, so what a statement is checked against cannot change while it is being
+   *  checked, whatever order the frames and the crypto calls finish in. */
+  #inTurn(fn) {
+    const run = this.#chainTurn.then(fn, fn);
+    this.#chainTurn = run.catch(() => {});
+    return run;
+  }
+
+  async #judge(env, source, gossip) {
+    if (env.kind === REPLACE && this.log.has(env.id)) return false; // taken in while it waited
     const limits = {
       maxText: this.settings.maxTextLength,
       maxFileBytes: this.settings.maxFileBytes,
@@ -1284,7 +1304,8 @@ export class Room extends Emitter {
    *  and over the brokers. At most one question per account every few seconds. */
   #askChain(root) {
     const now = Date.now();
-    if (now - (this.#chainAsked.get(root) ?? 0) < CHAIN_ASK_MS) return;
+    const every = this.settings.chainAskMs ?? CHAIN_ASK_MS;
+    if (now - (this.#chainAsked.get(root) ?? 0) < every) return;
     if (this.#chainAsked.size >= 64) this.#chainAsked.delete(this.#chainAsked.keys().next().value);
     this.#chainAsked.set(root, now);
     const text = JSON.stringify({ t: 'chain?', r: root, n: this.#chains.generation(root) });
@@ -1292,6 +1313,21 @@ export class Room extends Emitter {
       if (p.state === 'p2p' && p.synced) try { p.link.sendChat(text); } catch { /* dying link */ }
     }
     this.#channel?.sendRelay(utf8.encode(text));
+  }
+
+  /** Every few seconds: what waits for a chain is looked at again and the others are asked again.
+   *  A question or an answer can be lost (a link that was not up yet, a peer that did not have
+   *  the statements yet), and a held message must not wait for luck. */
+  async #askAgain() {
+    if (!this.#parked.size) return;
+    await this.#retryParked();
+    this.#askParked();
+  }
+
+  /** Ask for the statements of every account a held message waits for. */
+  #askParked() {
+    const roots = new Set([...this.#parked.values()].map((p) => p.root));
+    for (const root of roots) this.#askChain(root);
   }
 
   /** The `replace` envelopes we hold for account root `root` with a statement number above `have`,
@@ -1354,11 +1390,13 @@ export class Room extends Emitter {
     if (!st || await peerIdOf(st.r) !== this.identity.member) {
       throw new Error('That is not a statement of this account');
     }
-    const res = await this.#chains.preview(statement);
-    if (res.status !== 'new') {
-      throw new Error('That statement does not follow the chain of this room');
-    }
-    return this.#publish(REPLACE, replaceBody(statement));
+    return this.#inTurn(async () => {
+      const res = await this.#chains.preview(statement);
+      if (res.status !== 'new') {
+        throw new Error('That statement does not follow the chain of this room');
+      }
+      return this.#publish(REPLACE, replaceBody(statement));
+    });
   }
 
   /** How many statements the chain of this member has here (0: never protected). */
@@ -1752,6 +1790,7 @@ export class Room extends Emitter {
     this.call.peerUp(entry.id);
     this.#sendEpoch(entry.link);
     this.#sendHave(entry.link);
+    this.#askParked();
     this.#maybeSibling(entry);
     this.#emitPeers();
   }
@@ -1860,6 +1899,7 @@ export class Room extends Emitter {
         entry.synced = true;
         this.call.peerUp(peer.id);
         this.#sendHave(link);
+        this.#askParked(); // a new link may have what held messages wait for
         this.#maybeSibling(entry);
       } else {
         this.#sendAdmin(link);

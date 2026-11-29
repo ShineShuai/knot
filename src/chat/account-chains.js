@@ -110,17 +110,20 @@ export class AccountChains {
     if (res.status !== 'new') return res;
     if (this.#held >= MAX_HELD || (!load && !this.canStore(res.root))) return { status: 'full' };
     const st = parseStatement(bytes);
+    // the account id is worked out before the account is looked up: nothing may happen between
+    // the lookup and the store (two statements of a new account at once would make two entries)
+    const account = await peerIdOf(st.r);
     let entry = this.#roots.get(res.root);
     if (!entry) {
       const picked = new Map(
         Object.entries(this.#saved[res.root] ?? {}).map(([n, key]) => [Number(n), key]),
       );
       entry = {
-        r: st.r, account: await peerIdOf(st.r), start: res.start, nodes: new Map(), kids: new Map(),
-        picked, view: null,
+        r: st.r, account, start: res.start, nodes: new Map(), kids: new Map(), picked, view: null,
       };
       this.#roots.set(res.root, entry);
     }
+    if (entry.nodes.has(res.key)) return { ...res, status: 'known' }; // stored while we waited
     const node = { st, bytes, hash: res.hash, key: res.key, seq: this.#seq++ };
     const prev = toB64u(st.prev);
     const kids = [...(entry.kids.get(prev) ?? []), node];

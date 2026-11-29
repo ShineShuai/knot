@@ -135,8 +135,8 @@ test('room settings: leaving removes the room and what was chosen for it', async
     find(dialog, 'button', 'Leave room').at(-1).click();
     await until(() => model.rooms.size === 0);
   } finally { globalThis.confirm = ask; }
-  assert.equal(dialog.open, false, 'the settings of a room that is gone are closed');
-  assert.equal(ui.current, null);
+  // the screen follows the model a moment later (a slow runner showed it)
+  await until(() => !dialog.open && ui.current === null);
   assert.equal(model.sync.value(prefKey(room.id)), null);
 });
 

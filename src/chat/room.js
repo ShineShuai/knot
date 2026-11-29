@@ -19,8 +19,10 @@
 //         'incoming'(envelope) (a message from someone else that is not read yet),
 //         'unread'() (the unread count changed), 'read'(stamp) (we read further: see ReadMarks),
 //         'sibling'(peer) (a device of ours is connected), 'sync'(items, peer, epochs)
+//         'chain'({member}) (a statement joined an account's chain), 'fork'({member, n}) (two
+//         statements on one prev), 'retired'() (a statement retired this device's key)
 import { Emitter } from '../util/emitter.js';
-import { HLC, compareStamps } from '../util/hlc.js';
+import { HLC, MAX_FUTURE_MS, compareStamps } from '../util/hlc.js';
 import { RateLimiter } from '../util/rate.js';
 import { concat, fromB64u, fromUtf8, sha256, toB64u, utf8 } from '../util/bytes.js';
 import { deriveRoomKeys } from '../crypto/room-keys.js';
@@ -28,12 +30,15 @@ import { iceServersFrom } from '../config.js';
 import { PeerLink } from '../net/peer-link.js';
 import { RoomChannel } from '../net/room-channel.js';
 import { CallManager } from '../call/call.js';
+import { VerifyBudget, certGShape, verifyCertG, verifyChain } from '../crypto/chain.js';
 import { verifyCert } from '../crypto/delegation.js';
+import { peerIdOf } from '../crypto/identity.js';
 import { FileTransfer } from '../files/transfer.js';
 import { PreviewCache } from '../files/preview-cache.js';
+import { AccountChains } from './account-chains.js';
 import {
-  ADMIN_KINDS, authorIdOf, authorOfId, createEnvelope, delBody, editBody, isAlias, isEmoji, quoteOf,
-  reactBody, replyBody, unlinkBody, verifyEnvelope,
+  ADMIN_KINDS, REPLACE, authorIdOf, authorOfId, createEnvelope, delBody, editBody, isAlias, isEmoji,
+  quoteOf, reactBody, replaceBody, replyBody, statementOf, unlinkBody, verifyEnvelope,
 } from './envelope.js';
 import { MessageLog, byStamp } from './log.js';
 import { MessageStore } from './message-store.js';
@@ -62,6 +67,10 @@ const ANSWER_QUIET_MS = 1500; // a relayed answer was heard: do not repeat it
 const RELAY_HAVE_IDS = 40; // ids in a `have` over the brokers (they carry less than a link does)
 const RELAY_GIVE_MAX = 100;
 const RELAY_SYNC_MS = 60_000;
+const PARK_PER_ACCOUNT = 50; // messages kept for one account whose chain we lack
+const PARK_RETRY_MS = 2000; // when a peer's verification budget ran out: try the parked again
+const CHAIN_FRAME_MAX = 20; // statements in one `chain` frame
+const HANDSHAKE_CHAIN_MAX = 100; // statements a link handshake carries (and accepts)
 const LANE_WIDTH = 1024; // counters one device can mint in one millisecond before it leaves its lane
 const LANES = 4095;
 
@@ -99,8 +108,14 @@ export class Room extends Emitter {
   #unlinks = new Map();      // unlink id -> { at, signers, target }: every unlink envelope we hold
   #learned = new Map();      // keys withdrawn elsewhere (dropDevice) -> when we heard of it
   #withheld = new Map();     // refused for a withdrawal that may turn out void: id -> envelope
-  #retryingWithheld = false;
+  #retryingWithheld = false; #withheldAgain = false;
   #multi = new Set();        // members seen with a certificate: they use more than one device
+  #chains = new AccountChains(); // statements of the accounts here (replaced in #load)
+  #choicesSaved = '';        // which statement came first at a fork, as last written down
+  #parked = new Map();       // envelope id -> { env, at, root }: waiting for a chain we lack
+  #parkTimer = null; #retryingParked = false; #parkedAgain = false; #chainHeardAt = 0;
+  #chainAsked = new Map();   // root key -> when we last asked for its statements
+  #looseBudget;              // verification budget for what has no link (brokers, history)
 
   static async open(opts) {
     const keys = await deriveRoomKeys(opts.secret);
@@ -134,6 +149,7 @@ export class Room extends Emitter {
     // A linked device writes as the main identity: its counters start in a lane of its own, so
     // its ids do not collide with the original device's or (mostly) another linked device's.
     this.hlc = new HLC(Date.now, counterBase(identity));
+    this.#looseBudget = this.#newBudget();
     if (identity.cert || identity.alias) this.#multi.add(identity.member);
     this.log = new MessageLog(settings.logCap);
     this.previews = new PreviewCache(kv, this.id, settings.previewCacheBytes);
@@ -248,6 +264,13 @@ export class Room extends Emitter {
     if (Array.isArray(held)) this.roster.load(held);
     this.#waitingSaved = this.roster ? this.#waitingKey() : '';
     this.removed = !!this.roster?.revoked.has(this.identity.member);
+    const forks = await this.#kv.get(`forks:${this.id}`);
+    this.#chains = new AccountChains({ perDay: this.settings.statementsPerDay, saved: forks });
+    this.#choicesSaved = JSON.stringify(this.#chains.choices());
+    await this.#chains.load(
+      stored.filter((e) => e.kind === REPLACE)
+        .map((e) => statementOf(e.body)?.bytes).filter(Boolean),
+    );
     for (const e of this.log.where((x) => x.kind === 'unlink')) this.#noteUnlink(e, false);
     this.#settleUnlinks();
     await this.#marks.load();
@@ -701,6 +724,9 @@ export class Room extends Emitter {
     if (this.removed) throw new Error('You were removed from this room');
     this.#checkRules(kind, body);
     if (this.#isUnlinked(signer.cert, signer.member)) throw new Error('This device was unlinked');
+    if (signer === this.identity && await this.#ownRetired()) {
+      throw new Error('This device was retired');
+    }
     const env = await createEnvelope(signer, this.hlc, this.id, kind, body, this.#name);
     const kept = await this.#accept(env, null);
     if (!kept && ADMIN_KINDS.includes(kind)) throw new Error('That change could not be applied');
@@ -849,15 +875,36 @@ export class Room extends Emitter {
     const limits = {
       maxText: this.settings.maxTextLength,
       maxFileBytes: this.settings.maxFileBytes,
+      chainOf: (root) => this.#chains.chainOf(root),
     };
-    if (!(await verifyEnvelope(env, this.id, limits))) return this.#drop('invalid or forged', env);
-    if (this.#writtenAfterUnlink(env)) {
-      this.#withhold(env);
-      return this.#drop('device was unlinked', env);
+    let verified;
+    if (env.kind === REPLACE) {
+      const prepared = await this.#prepareReplace(env, source);
+      if (!prepared) return false;
+      // its author's certificate may need the very statement it carries
+      const chainOf = async (root) => (root === prepared.root ? prepared.chain : null);
+      verified = await verifyEnvelope(env, this.id, { ...limits, chainOf });
+    } else {
+      if (env.cert?.g !== undefined && !(await this.#chainKnown(env))) return false;
+      verified = await verifyEnvelope(env, this.id, limits);
+    }
+    if (!verified) return this.#drop('invalid or forged', env);
+    const cut = await this.#cutOff(env);
+    if (cut) {
+      if (cut === 'device was unlinked') this.#withhold(env);
+      return this.#drop(cut, env);
     }
     if (!this.#permits(env)) return this.#refuse(env);
-    return this.#accept(env, source, gossip);
+    const kept = await this.#accept(env, source, gossip);
+    // a withdrawal or a statement may have come in while this one was on its way into the log,
+    // after the check above and after the purge that would have taken it out: look again
+    if (kept && this.#judged(env) && await this.#cutOff(env)) await this.#purgeCutOff();
+    return kept;
   }
+
+  /** Can a withdrawal or a replacement cut this envelope off? (Not member changes, rules, or the
+   *  statements themselves.) */
+  #judged(e) { return e.kind !== REPLACE && e.kind !== POLICY && !ADMIN_KINDS.includes(e.kind); }
 
   /** Count a refused message (the diagnostics say why a room looks empty). Always false. */
   #drop(reason, env) {
@@ -1038,28 +1085,39 @@ export class Room extends Emitter {
     this.#withheld.set(env.id, env);
   }
 
-  /** The withdrawals changed: what was refused for them may count again. */
+  /** The withdrawals changed: what was refused for them may count again. A change during a pass
+   *  means another pass (what was looked at before it may count now). */
   async #retryWithheld() {
-    if (this.#retryingWithheld) return;
+    if (this.#retryingWithheld) { this.#withheldAgain = true; return; }
     this.#retryingWithheld = true;
     try {
-      for (const [id, env] of [...this.#withheld]) {
-        if (this.#writtenAfterUnlink(env)) continue;
-        this.#withheld.delete(id);
-        await this.#ingest(env, null).catch(() => {});
-      }
+      do {
+        this.#withheldAgain = false;
+        for (const [id, env] of [...this.#withheld]) {
+          if (await this.#cutOff(env)) continue;
+          this.#withheld.delete(id);
+          await this.#ingest(env, null).catch(() => {});
+        }
+      } while (this.#withheldAgain);
     } finally { this.#retryingWithheld = false; }
   }
 
-  /** A withdrawal arrived after what it cuts off: what a withdrawn device wrote from its stamp
-   *  on no longer counts (an unlink it wrote then included). Member changes and rules already
-   *  applied stay. */
-  async #purgeWithdrawn() {
-    const bad = this.log.where((e) => e.cert && !ADMIN_KINDS.includes(e.kind) && e.kind !== POLICY
-      && this.#writtenAfterUnlink(e));
+  /** A withdrawal or a replacement arrived after what it cuts off: what a withdrawn or retired
+   *  device wrote from its stamp on no longer counts (an unlink it wrote then included). Member
+   *  changes and rules already applied stay, and so do the statements of the chain. */
+  async #purgeCutOff() {
+    const [bad, why] = [[], new Map()];
+    for (const e of this.log.where((x) => this.#judged(x))) {
+      const cut = await this.#cutOff(e);
+      if (cut) { bad.push(e); why.set(e.id, cut); }
+    }
     if (!bad.length) return;
     this.log.drop(bad);
-    for (const e of bad) { this.#unlinks.delete(e.id); this.#withhold(e); }
+    for (const e of bad) {
+      this.#unlinks.delete(e.id);
+      if (why.get(e.id) === 'device was unlinked') this.#withhold(e);
+    }
+    this.#settleUnlinks();
     await this.#store.remove(bad).catch(() => {});
     for (const e of bad) await this.#forget(e);
     this.emit('message', null);
@@ -1079,7 +1137,7 @@ export class Room extends Emitter {
     if (this.#isRootKey(devicePub)) return;
     this.#learned.set(`${this.identity.member}|${devicePub}`, { ms: Date.now(), c: 0 });
     this.#settleUnlinks();
-    this.#purgeWithdrawn().catch(() => {});
+    this.#purgeCutOff().catch(() => {});
     for (const entry of this.peers.values()) {
       const ours = (entry.member ?? entry.id) === this.identity.member;
       if (ours && this.#isKey(entry, devicePub)) entry.link.close();
@@ -1102,16 +1160,263 @@ export class Room extends Emitter {
       timer.unref?.();
     }
     if (this.#isUnlinked(this.identity.cert, this.identity.member)) this.emit('unlinked');
-    await this.#purgeWithdrawn();
+    await this.#purgeCutOff();
     await this.#retryWithheld();
+  }
+
+  // ---- account chains (docs/accounts.md) ----------------------------------------------------
+
+  #newBudget() {
+    return new VerifyBudget(this.settings.chainChecksPerMinute, this.settings.chainChecksBurst);
+  }
+
+  /** What one peer may make us verify: its own budget, or the shared one for what has no link. */
+  #budgetOf(source) { return source ? (source.budget ??= this.#newBudget()) : this.#looseBudget; }
+
+  /** Why what `env` carries no longer counts, or null: its device was withdrawn (by an unlink),
+   *  or retired (by a statement that does not keep it, or by the end of the account), at a
+   *  stamp that is not after the envelope's. */
+  async #cutOff(env) {
+    if (this.#writtenAfterUnlink(env)) return 'device was unlinked';
+    const cert = env.cert;
+    // a statement on a branch we do not follow is kept, but not judged by the chain we follow
+    if (env.kind === REPLACE && cert?.g && !this.#chains.onChosen(cert.r, cert.g.k, cert.g.h)) {
+      return null;
+    }
+    const from = await this.#chains.retiredFrom(cert ? cert.r : env.pub, this.#keyOf(cert));
+    return from !== null && env.ms >= from ? 'retired key' : null;
+  }
+
+  /** What `retiredFrom` needs to know of a certificate (none: the root key itself). */
+  #keyOf(cert) { return cert ? { d: cert.d, k: cert.g?.k ?? 0, h: cert.g?.h ?? null } : {}; }
+
+  /** Has a statement retired this device's key (or ended its account)? Then it cannot write. */
+  async #ownRetired() {
+    const cert = this.identity.cert;
+    const root = cert ? cert.r : toB64u(this.identity.pub);
+    return (await this.#chains.retiredFrom(root, this.#keyOf(cert))) !== null;
+  }
+
+  /** A `replace` envelope on its way in: check its statement against the chain we hold. Resolves
+   *  to { root, chain } (the chain up to that statement) when it may go on, else null: it was
+   *  refused or is held for later, and counted. */
+  async #prepareReplace(env, source) {
+    const st = statementOf(env.body);
+    const author = authorIdOf(env);
+    if (!st || st.ms > Date.now() + MAX_FUTURE_MS || author !== await peerIdOf(st.r)) {
+      this.#drop('invalid or forged', env); // an account's own devices write its statements
+      return null;
+    }
+    if (this.roster && !this.#knows(author)) { this.#refuse(env); return null; }
+    const root = toB64u(st.r);
+    if (!this.#chains.canStore(root)) { this.#drop('too many replacements', env); return null; }
+    const res = await this.#chains.preview(st.bytes, { budget: this.#budgetOf(source) });
+    if (res.status === 'new') return { root, chain: res.chain };
+    if (res.status === 'gap' || res.status === 'pending') {
+      this.#park(env, root);
+      if (res.status === 'gap') this.#askChain(root); else this.#scheduleParked();
+      this.#drop('chain not known yet', env);
+    } else if (res.status === 'invalid') this.#drop('invalid or forged', env);
+    return null; // 'known': this room holds the statement already
+  }
+
+  /** A message whose certificate is of generation >= 1: true if the statement it names is on the
+   *  chain we follow. Otherwise it is refused (another branch) or held, and the others asked. */
+  async #chainKnown(env) {
+    const cert = env.cert;
+    const author = authorIdOf(env);
+    if (!certGShape(cert) || author !== await peerIdOf(fromB64u(cert.r))) {
+      this.#drop('invalid or forged', env);
+    } else if (this.#chains.onChosen(cert.r, cert.g.k, cert.g.h)) {
+      return true;
+    } else if (this.#chains.holds(cert.r, cert.g.h)) {
+      this.#drop('conflicting replacement', env);
+    } else if (this.roster && !this.#knows(author)) {
+      this.#refuse(env);
+    } else {
+      this.#park(env, cert.r);
+      this.#askChain(cert.r);
+      this.#drop('chain not known yet', env);
+    }
+    return false;
+  }
+
+  /** Keep `env` (in memory, a few) until the statements it needs arrive. */
+  #park(env, root) {
+    const cutoff = Date.now() - PENDING_TTL_MS;
+    for (const [id, p] of this.#parked) if (p.at < cutoff) this.#parked.delete(id);
+    if (this.#parked.has(env.id)) return;
+    const same = [...this.#parked.values()].filter((p) => p.root === root).length;
+    if (same >= PARK_PER_ACCOUNT) return;
+    if (this.#parked.size >= PENDING_MAX) this.#parked.delete(this.#parked.keys().next().value);
+    this.#parked.set(env.id, { env, at: Date.now(), root });
+  }
+
+  /** How many messages wait for a chain of statements we do not have (yet). */
+  get parkedCount() { return this.#parked.size; }
+
+  #scheduleParked() {
+    if (this.#parkTimer) return;
+    this.#parkTimer = this.#after(PARK_RETRY_MS, () => {
+      this.#parkTimer = null;
+      this.#retryParked();
+    });
+  }
+
+  /** The chains changed (or the budget filled up again): the parked get another look. A
+   *  statement that comes in during a pass (one of the parked is one) means another pass, since
+   *  what was looked at before it may need it. */
+  async #retryParked() {
+    if (this.#retryingParked) { this.#parkedAgain = true; return; }
+    this.#retryingParked = true;
+    try {
+      do {
+        this.#parkedAgain = false;
+        for (const [id, { env }] of [...this.#parked]) {
+          this.#parked.delete(id);
+          await this.#ingest(env, null).catch(() => {});
+        }
+      } while (this.#parkedAgain && this.#parked.size);
+    } finally { this.#retryingParked = false; }
+  }
+
+  /** Ask everybody for the statements of an account after the ones we hold: on direct links
+   *  and over the brokers. At most one question per account every few seconds. */
+  #askChain(root) {
+    const now = Date.now();
+    if (now - (this.#chainAsked.get(root) ?? 0) < CHAIN_ASK_MS) return;
+    if (this.#chainAsked.size >= 64) this.#chainAsked.delete(this.#chainAsked.keys().next().value);
+    this.#chainAsked.set(root, now);
+    const text = JSON.stringify({ t: 'chain?', r: root, n: this.#chains.generation(root) });
+    for (const p of this.peers.values()) {
+      if (p.state === 'p2p' && p.synced) try { p.link.sendChat(text); } catch { /* dying link */ }
+    }
+    this.#channel?.sendRelay(utf8.encode(text));
+  }
+
+  /** The `replace` envelopes we hold for account root `root` with a statement number above `have`,
+   *  in order (every branch of a fork). */
+  #chainEnvelopes(root, have) {
+    const out = [];
+    for (const e of this.log.where((x) => x.kind === REPLACE)) {
+      const st = statementOf(e.body);
+      if (st && st.n > have && toB64u(st.r) === root) out.push([st.n, e]);
+    }
+    return out.sort((a, b) => a[0] - b[0]).map(([, e]) => e);
+  }
+
+  #answerChain(link, m) {
+    if (typeof m.r !== 'string' || m.r.length !== 43) return;
+    if (!Number.isSafeInteger(m.n) || m.n < 0) return;
+    for (const es of this.#chunks(this.#chainEnvelopes(m.r, m.n), CHAIN_FRAME_MAX)) {
+      try { link.sendChat(JSON.stringify({ t: 'chain', es })); } catch { return; }
+    }
+  }
+
+  /** A statement took its place in the chain of an account: what it retires stops counting. */
+  async #onReplace(env) {
+    const res = await this.#chains.add(statementOf(env.body).bytes);
+    const member = authorIdOf(env);
+    await this.#saveChoices();
+    if (res.status === 'new' && res.fork) this.emit('fork', { member, n: res.n });
+    await this.#purgeCutOff();
+    await this.#retryWithheld();
+    this.#after(0, () => this.#retryParked());
+    for (const entry of this.peers.values()) {
+      const cert = entry.cert;
+      const root = cert ? cert.r : entry.pub && toB64u(entry.pub);
+      const from = root ? await this.#chains.retiredFrom(root, this.#keyOf(cert)) : null;
+      if (from === null) continue;
+      const timer = setTimeout(() => entry.link.close(), 300); // the news travels on first
+      timer.unref?.();
+    }
+    if (await this.#ownRetired()) this.emit('retired');
+    this.emit('chain', { member });
+    this.#emitPeers();
+  }
+
+  /** Write down which statement came first at a fork (the order is lost with a restart). */
+  async #saveChoices() {
+    const choices = this.#chains.choices();
+    const text = JSON.stringify(choices);
+    if (text === this.#choicesSaved) return;
+    this.#choicesSaved = text;
+    try {
+      if (choices) await this.#kv.put(`forks:${this.id}`, choices);
+      else await this.#kv.delete(`forks:${this.id}`);
+    } catch (err) { console.error('could not save the order of replacements', err); }
+  }
+
+  /** Publish statement `statement` (bytes, see crypto/chain.js) of this account's chain, signed
+   *  by this device. Throws if it is not a new statement of our account that follows the chain. */
+  async publishReplace(statement) {
+    const st = statementOf(replaceBody(statement));
+    if (!st || await peerIdOf(st.r) !== this.identity.member) {
+      throw new Error('That is not a statement of this account');
+    }
+    const res = await this.#chains.preview(statement);
+    if (res.status !== 'new') {
+      throw new Error('That statement does not follow the chain of this room');
+    }
+    return this.#publish(REPLACE, replaceBody(statement));
+  }
+
+  /** How many statements the chain of this member has here (0: never protected). */
+  generationOf(member) {
+    const root = this.#chains.rootOf(member);
+    return root ? this.#chains.generation(root) : 0;
+  }
+
+  /** Did an `end` statement close this member's account? */
+  accountEnded(member) {
+    const root = this.#chains.rootOf(member);
+    return !!root && this.#chains.ended(root);
+  }
+
+  /** Statements that conflict (two on one `prev`): [{ member, n }]. This room follows the first. */
+  get forks() { return this.#chains.forks().map(({ account, n }) => ({ member: account, n })); }
+
+  /** What a certificate says on a link: { member, retired } or null. One of generation >= 1 is
+   *  read under the chain we hold, or else under the one the peer offered (checked, not kept). */
+  async #certInfo(entry, { cert, chain: offered }) {
+    if (!cert || typeof cert !== 'object') return null;
+    if (cert.g === undefined) {
+      const member = await verifyCert(cert);
+      if (!member) return null;
+      return { member, retired: (await this.#chains.retiredFrom(cert.r, { d: cert.d })) !== null };
+    }
+    if (!certGShape(cert)) return null;
+    let chain = await this.#chains.chainOf(cert.r);
+    if (!chain || !this.#chains.onChosen(cert.r, cert.g.k, cert.g.h)) {
+      chain = await this.#offeredChain(entry, cert, offered);
+      this.#askChain(cert.r);
+    }
+    const read = chain ? await verifyCertG(cert, chain) : null;
+    return read ? { member: read.member, retired: !!read.retired } : null;
+  }
+
+  /** The statements a peer sent along with its certificate, as a verified chain, or null. */
+  async #offeredChain(entry, cert, statements) {
+    if (!Array.isArray(statements) || statements.length > HANDSHAKE_CHAIN_MAX) return null;
+    const bytes = [];
+    for (const s of statements) {
+      if (typeof s !== 'string' || s.length > 600 || !/^[A-Za-z0-9_-]+$/.test(s)) return null;
+      try { bytes.push(fromB64u(s)); } catch { return null; }
+    }
+    const result = await verifyChain(fromB64u(cert.r), bytes, {
+      cache: this.#chains.cache, budget: this.#budgetOf(entry),
+    });
+    return result.ok ? result.chain : null;
   }
 
   /** A linked device introduces itself on a new link: the certificate must be for exactly
    *  the key this link was authenticated with. */
-  async #onCert(entry, { cert }) {
-    const member = await verifyCert(cert);
-    if (!member || !entry.pub || cert.d !== toB64u(entry.pub)) return;
-    if (this.#isUnlinked(cert, member) || this.roster?.revoked.has(member)) {
+  async #onCert(entry, m) {
+    const { cert } = m;
+    const info = await this.#certInfo(entry, m);
+    if (!info || !entry.pub || cert.d !== toB64u(entry.pub)) return;
+    const { member } = info;
+    if (info.retired || this.#isUnlinked(cert, member) || this.roster?.revoked.has(member)) {
       entry.link.close();
       return;
     }
@@ -1129,7 +1434,12 @@ export class Room extends Emitter {
   }
 
   #sendCert(link) {
-    if (this.identity.cert) link.sendChat(JSON.stringify({ t: 'cert', cert: this.identity.cert }));
+    const { cert } = this.identity;
+    if (cert) { // a certificate of generation >= 1 brings the statements it needs
+      const chain = cert.g
+        ? this.#chains.statements(cert.r).slice(0, HANDSHAKE_CHAIN_MAX).map((b) => toB64u(b)) : [];
+      link.sendChat(JSON.stringify({ t: 'cert', cert, ...(chain.length ? { chain } : {}) }));
+    }
     if (this.identity.alias) link.sendChat(JSON.stringify({ t: 'alias', n: this.identity.alias }));
   }
 
@@ -1224,6 +1534,7 @@ export class Room extends Emitter {
     if (ADMIN_KINDS.includes(env.kind)) await this.#onAdmin(env);
     if (env.kind === POLICY) await this.#onPolicy();
     if (env.kind === 'unlink') await this.#onUnlink(env);
+    if (env.kind === REPLACE) await this.#onReplace(env);
     const fresh = this.#marks.isUnread(env); // decided before a viewer can mark it read
     // Membership changes are shown in the conversation too ("Bob joined"): redraw for them.
     if (env.kind !== 'recovery' && !removed.includes(env)) this.emit('message', env);
@@ -1322,6 +1633,16 @@ export class Room extends Emitter {
         this.#giveSentAt = Date.now();
         this.#relayBatches('give', missing, 30);
       });
+    } else if (m.t === 'chain?' && typeof m.r === 'string' && Number.isSafeInteger(m.n)) {
+      const envs = m.r.length === 43 && m.n >= 0 ? this.#chainEnvelopes(m.r, m.n) : [];
+      if (!envs.length) return;
+      this.#after(100 + Math.random() * 800, () => {
+        if (Date.now() - this.#chainHeardAt < ANSWER_QUIET_MS) return; // someone answered already
+        this.#relayBatches('chain', envs, CHAIN_FRAME_MAX);
+      });
+    } else if (m.t === 'chain' && Array.isArray(m.es)) {
+      this.#chainHeardAt = Date.now();
+      for (const e of m.es.slice(0, CHAIN_FRAME_MAX)) await this.#ingest(e, null).catch(() => {});
     } else if (m.t === 'ack') {
       if (m.to === this.identity.member) this.#onAck(m.by, m.ids);
     } else if (m.t === 'give' && Array.isArray(m.es)) {
@@ -1371,6 +1692,13 @@ export class Room extends Emitter {
     if (this.roster && !entry.synced) return; // not (yet) known to be a member: ignored
     if (m?.t === 'sync') { // settings and aliases from another device of ours
       if (this.#isSibling(entry)) this.emit('sync', m.items, entry, m.epochs);
+      return;
+    }
+    if (m?.t === 'chain?') { this.#answerChain(entry.link, m); return; }
+    if (m?.t === 'chain' && Array.isArray(m.es)) { // statements of an account's chain
+      for (const e of m.es.slice(0, CHAIN_FRAME_MAX)) {
+        await this.#ingest(e, entry, false).catch(() => {});
+      }
       return;
     }
     if (m?.t === 'seen') { // when our devices were last online, as another device of ours knows

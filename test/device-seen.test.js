@@ -7,6 +7,8 @@ import { AppModel } from '../src/app.js';
 import { DEFAULTS } from '../src/config.js';
 import { applyDelegation } from '../src/crypto/delegation.js';
 import { PROTOCOL } from '../src/version.js';
+import { levelGate } from '../src/chat/device-seen.js';
+import { REPLACE_LEVEL } from '../src/crypto/chain.js';
 import { toB64u } from '../src/util/bytes.js';
 import { MemoryKV } from '../src/store/kv.js';
 import { accountLine } from '../src/ui/diagnostics.js';
@@ -147,3 +149,24 @@ test('an original device that linked devices before it had a name gets one when 
   assert.equal(again.deviceRows().find((r) => r.original).alias, 'device');
 });
 
+
+test('the gate: every device must report the level; an unknown one must open knot', () => {
+  const rows = [
+    { pub: 'a', pv: 6 }, { pub: 'b', pv: 5 }, { pub: 'c', pv: null }, { pub: 'd', pv: 7 },
+  ];
+  assert.deepEqual(levelGate(rows, 6), { ok: false, behind: ['b'], unknown: ['c'] });
+  assert.deepEqual(levelGate([rows[0], rows[3]], 6), { ok: true, behind: [], unknown: [] });
+  assert.deepEqual(levelGate([], 6), { ok: true, behind: [], unknown: [] });
+  assert.equal(REPLACE_LEVEL > 5, true, 'a level an app of today does not report');
+});
+
+test('replaceGate: the devices to keep must run the level', async () => {
+  const { main, one, two } = await three();
+  await until(() => [one.pub, two.pub].every((pub) => row(main, pub).pv === PROTOCOL));
+  assert.equal(main.replaceGate({ level: PROTOCOL }).ok, true);
+  const behind = main.replaceGate({ level: PROTOCOL + 1 });
+  assert.equal(behind.ok, false);
+  assert.equal(behind.behind.length, 3);
+  assert.deepEqual(main.replaceGate({ keep: [one.pub], level: PROTOCOL + 1 }).behind, [one.pub]);
+  assert.equal(main.replaceGate({ keep: [], level: PROTOCOL + 1 }).ok, true, 'nothing to keep');
+});

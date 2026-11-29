@@ -9,6 +9,7 @@ import { fromB64u, toB64u, utf8 } from '../util/bytes.js';
 import { peerIdOf, verifySignature } from '../crypto/identity.js';
 import { MAX_FUTURE_MS } from '../util/hlc.js';
 import { certShape, verifyCert } from '../crypto/delegation.js';
+import { MAX_STATEMENT_BYTES, certGShape, parseStatement, verifyCertG } from '../crypto/chain.js';
 import { LIMITS, PREVIEW_TYPES, THUMB_TYPES } from '../files/image.js';
 import { POLICY, validPolicyBody } from './policy.js';
 
@@ -50,6 +51,20 @@ export const delBody = (id) => ({ id });
  *  devices may; the original device itself cannot be withdrawn). Signed
  *  by the main key itself, never by a linked device. Never trimmed from the log. */
 export const unlinkBody = (d) => ({ d });
+/** The kind of an envelope that carries one statement of an account's chain (crypto/chain.js).
+ *  The statement is signed by the account's own keys, so anyone may pass it on; a room keeps it
+ *  forever, like an unlink. */
+export const REPLACE = 'replace';
+/** Body of a `replace`: the statement, base64url. */
+export const replaceBody = (statement) => ({ s: toB64u(statement) });
+const MAX_STATEMENT_CHARS = Math.ceil((MAX_STATEMENT_BYTES * 4) / 3);
+/** The statement a `replace` body carries, parsed, or null if it is malformed. */
+export function statementOf(body) {
+  if (!body || typeof body !== 'object' || Object.keys(body).length !== 1) return null;
+  const { s } = body;
+  if (typeof s !== 'string' || s.length > MAX_STATEMENT_CHARS || !B64U.test(s)) return null;
+  try { return parseStatement(fromB64u(s)); } catch { return null; }
+}
 /** Body of an edit: the new text of message `id`. Only its author may edit it; the latest edit
  *  wins. The original stays in the log (use delete to remove content). */
 export const editBody = (id, text) => ({ id, text });
@@ -157,7 +172,9 @@ function wellFormed(e, roomId, { maxText, maxFileBytes, now }) {
   if (!isInt(e.ms, now + MAX_FUTURE_MS) || !isInt(e.c, 1e9)) return false;
   // A linked device's certificate rides along, on membership changes and unlinks too (it acts
   // as the main identity); only a `recover` is signed by a key of its own, the code's.
-  if (e.cert !== undefined && (!certShape(e.cert) || e.kind === 'recover')) return false;
+  // A certificate of generation >= 1 has its own shape (`g`, see crypto/chain.js).
+  if (e.cert !== undefined && (e.kind === 'recover'
+    || !(e.cert?.g === undefined ? certShape(e.cert) : certGShape(e.cert)))) return false;
   if (e.al !== undefined && !(!!e.al && typeof e.al === 'object' && isAlias(e.al.n)
     && e.al.n.length > 0 && isB64u(e.al.sig, 86))) return false;
   if (typeof e.pub !== 'string' || e.pub.length !== 43 || !B64U.test(e.pub)) return false;
@@ -179,6 +196,7 @@ function wellFormed(e, roomId, { maxText, maxFileBytes, now }) {
       && typeof b.text === 'string' && b.text.length > 0 && b.text.length <= maxText;
   }
   if (e.kind === 'unlink') return !!e.body && typeof e.body === 'object' && isB64u(e.body.d, 43);
+  if (e.kind === REPLACE) return !!statementOf(e.body);
   if (e.kind === 'react') {
     const b = e.body;
     return !!b && typeof b === 'object' && isMessageId(b.id) && b.id !== e.id
@@ -215,15 +233,26 @@ function wellFormed(e, roomId, { maxText, maxFileBytes, now }) {
   return false;
 }
 
+/** The member a certificate speaks for. One of generation >= 1 is read under the chain
+ *  `chainOf(root)` gives (a function, possibly async; null: not known): without one, or
+ *  without that statement in it, it speaks for nobody. Whether a later statement retired the
+ *  device is for the room to decide (by stamp), not for this check. */
+async function memberOf(cert, chainOf) {
+  if (cert.g === undefined) return verifyCert(cert);
+  const chain = await chainOf?.(cert.r);
+  return chain ? (await verifyCertG(cert, chain))?.member ?? null : null;
+}
+
 /** True only if the envelope is well-formed, belongs to the room, its id matches
- *  its author and stamp, and the author's signature is valid. */
+ *  its author and stamp, and the author's signature is valid. `limits.chainOf`: where the
+ *  chain for a certificate of generation >= 1 comes from (see memberOf). */
 export async function verifyEnvelope(e, roomId, limits = {}) {
   const lim = { maxText: 4000, maxFileBytes: 100 * 1024 * 1024, now: Date.now(), ...limits };
   if (!wellFormed(e, roomId, lim)) return false;
   const pub = fromB64u(e.pub);
   // Who wrote it: the key's own id, or, with a certificate, the main identity that certified
   // exactly this key.
-  const author = e.cert ? await verifyCert(e.cert) : await peerIdOf(pub);
+  const author = e.cert ? await memberOf(e.cert, lim.chainOf) : await peerIdOf(pub);
   if (!author || (e.cert && e.cert.d !== e.pub)) return false;
   if (e.id !== `${e.ms.toString(36)}-${e.c.toString(36)}-${author}`) return false;
   if (!(await verifySignature(pub, fromB64u(e.sig), signingBytes(e)))) return false;

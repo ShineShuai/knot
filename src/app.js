@@ -4,7 +4,8 @@
 // it must restart to be a device of its own).
 import { Emitter } from './util/emitter.js';
 import { PROTOCOL } from './version.js';
-import { DeviceSeen } from './chat/device-seen.js';
+import { DeviceSeen, levelGate } from './chat/device-seen.js';
+import { REPLACE_LEVEL } from './crypto/chain.js';
 import { fromB64u, toB64u } from './util/bytes.js';
 import { saveSettings } from './config.js';
 import { newBoxKey } from './crypto/box.js';
@@ -166,6 +167,13 @@ export class AppModel extends Emitter {
       row.pv = row.self ? PROTOCOL : (seen?.pv ?? null);
     }
     return rows;
+  }
+
+  /** May this account be protected or replaced yet? Every device in `keep` (their keys; none:
+   *  all) must run protocol level `REPLACE_LEVEL` (`level`, for tests), else older apps drop what
+   *  the new chain says. { ok, behind: [key], unknown: [key] } (see levelGate). */
+  replaceGate({ keep = null, level = REPLACE_LEVEL } = {}) {
+    return levelGate(this.deviceRows().filter((row) => !keep || keep.includes(row.pub)), level);
   }
 
   /** Give a device an alias of the person's choice (any of our devices may rename any). A taken
@@ -727,6 +735,7 @@ export class AppModel extends Emitter {
     await this.kv.delete(`epoch:${id}`);
     await this.kv.delete(`owner:${id}`);
     await this.kv.delete(`wait:${id}`);
+    await this.kv.delete(`forks:${id}`);
     await this.kv.delete(`read:${id}`);
     if (this.sync.value(prefKey(id)) != null) { // our choices for it go too
       this.#broadcastSync(await this.sync.set({ [prefKey(id)]: null }, { lenient: true }));

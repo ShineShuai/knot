@@ -52,6 +52,9 @@ export const DEFAULTS = Object.freeze({
   imagePreviews: 'auto', // auto: thumbnail + preview when visible | tap: preview on tap | off
   previewCacheBytes: 64 * 1024 * 1024, // per room, on this device
   messagesPerSecond: 20,
+  chainChecksPerMinute: 64, // account statements one peer may make us verify per minute
+  chainChecksBurst: 64, // ... and at once (an unknown chain is checked as it comes)
+  statementsPerDay: 8, // statements of one account a room stores in 24 hours (kept forever)
   callMaxParticipants: 6, // a mesh: every extra person adds a stream to send and to receive
   callRetryMs: 1000, // first pause before a dropped call connection is offered again
   callAloneMs: 5 * 60 * 1000, // leave a call this long after the last other person left (0: never)

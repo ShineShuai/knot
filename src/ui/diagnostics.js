@@ -108,6 +108,14 @@ const DROP_HINTS = {
   'invalid or forged': 'signature, size or format is wrong: a clock more than 10 minutes off, or '
     + 'a different app version',
   'device was unlinked': 'a device that was unlinked still writes',
+  'retired key': 'a device that a later replacement of the safety code no longer keeps (or that '
+    + 'the account ended) still writes',
+  'conflicting replacement': 'their replacement of the safety code conflicts with another one that '
+    + 'this room saw first; it follows that one',
+  'chain not known yet': 'their replacements of the safety code are not in this copy yet; they are '
+    + 'asked for over direct links and the brokers',
+  'too many replacements': 'an account made more replacements of the safety code in a day than '
+    + 'a room stores',
   'author was removed': 'they were removed from the room',
   'not allowed': 'an edit or delete of somebody else\'s message',
 };
@@ -120,6 +128,11 @@ export function dropLines(room, now = Date.now()) {
     return `  refused ${n}x: ${reason}${ago}${by}${hint}`;
   });
   if (room.pendingCount) out.push(`  ${room.pendingCount} message(s) wait for the member list`);
+  if (room.parkedCount) out.push(`  ${room.parkedCount} message(s) wait for a replacement chain`);
+  for (const { member, n } of room.forks ?? []) {
+    const who = member.slice(0, 6);
+    out.push(`  conflicting replacement ${n} of account ${who}: the first seen counts`);
+  }
   return out;
 }
 

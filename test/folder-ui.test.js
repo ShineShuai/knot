@@ -172,9 +172,8 @@ test('ui: after a restart the browser asks again: a bar, Allow, then it saves', 
 
   find(bar[0], 'button', 'Allow')[0].click();
   await until(() => folder.state === 'ok');
-  assert.equal(bar[0].hidden, true);
-  assert.ok(log.writes > writes);
-  assert.ok(data.has(FOLDER_FILE));
+  // the bar and the file follow the state a moment later (a slow runner showed it)
+  await until(() => bar[0].hidden === true && log.writes > writes && data.has(FOLDER_FILE));
 });
 
 test('ui: a failing folder shows in the bar with a way to Settings', async () => {

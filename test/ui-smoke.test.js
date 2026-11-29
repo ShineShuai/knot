@@ -45,8 +45,8 @@ test('ui: a new room is owned, and every owner control is on screen', async () =
   const dialog = a.root.querySelector('dialog');
   assert.equal(dialog.open, true);
   assert.match(dialog.textContent, /Join link/);
-  const shown = dialog.querySelectorAll('textarea').map((t) => t.value).join(' ');
-  assert.match(shown, /#j=/); // the owner's join link
+  // the owner's join link is made a moment after the dialog opens
+  await until(() => dialog.querySelectorAll('textarea').some((t) => /#j=/.test(t.value)));
   assert.ok(find(dialog, 'button', 'Create pairing code').length, 'pairing codes: owner only');
   dialog.close();
   gear(a.root).click();
@@ -248,8 +248,12 @@ test('ui: rooms are named, renamed, and never share a default name', async () =>
     const name = dialog.querySelector('input').value;
     button(dialog, 'Create room').click();
     await until(() => [...a.model.rooms.values()].some((r) => r.label === name), 3000);
+    const made = [...a.model.rooms.values()].find((r) => r.label === name);
+    // the screen selects the new room a moment after the model has it: not before it has, or
+    // that late choice would replace the one the test makes next
+    await until(() => a.ui.current === made, 3000);
     dialog.close();
-    return [...a.model.rooms.values()].find((r) => r.label === name);
+    return made;
   };
   const [one, two] = [await make(), await make()];
   rooms.push(one, two);

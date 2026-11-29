@@ -79,6 +79,9 @@ test('brokers only: owner, two members and a linked device each all see each oth
   ];
   const all = [owner, ada, adaPhone, bob, bobTablet];
   await until(() => all.every((d) => d.model.rooms.size === 1), 6000);
+  // a message goes out once, to those who are subscribed: wait until each device has heard of
+  // the others (a slow runner showed a device speaking before the rest had joined the broker)
+  await until(() => all.every((d) => room(d).peerList.length >= 3), 12_000);
   const said = all.map((d) => `from ${d.name}`);
   for (const d of all) { await room(d).sendText(`from ${d.name}`); await wait(60); }
   await until(() => all.every((d) => said.every((s) => texts(room(d)).includes(s))), 12_000);

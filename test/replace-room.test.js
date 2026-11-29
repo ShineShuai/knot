@@ -4,6 +4,7 @@
 // account are visible; and a room keeps all of it across a restart.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { statementOf } from '../src/chat/envelope.js';
 import { makeStatement } from '../src/crypto/chain.js';
 import { identityFromSeed } from '../src/crypto/identity.js';
 import { deriveRoomKeys, newRoomSecret } from '../src/crypto/room-keys.js';
@@ -102,19 +103,73 @@ test('in any order of arrival, one by one or at once, the same envelopes count',
   }
 });
 
-test('what waits for a statement is parked, asked for, and counts once it arrives', async () => {
-  const w = await tale();
-  const bob = await receiver({ secret: w.secret });
+/** Bob and Eve linked, as far as both are concerned; Eve will hold the chain. */
+async function pair(w, extra = {}) {
+  const bob = await receiver({ secret: w.secret, extra });
   const eve = await makeRoom({ secret: w.secret, name: 'Eve' });
   await link(bob, eve);
-  await until(() => [...bob.peers.values()].every((p) => p.state === 'p2p' && p.synced));
+  await until(() => [bob, eve].every((r) => r.peerList.some((p) => p.state === 'p2p')));
+  return { bob, eve };
+}
+
+test('what waits for a statement is parked, asked for, and counts once it arrives', async () => {
+  const w = await tale();
+  const { bob, eve } = await pair(w);
   await feed(eve, [w.e.r1, w.e.r2]); // Eve has the chain, Bob has not
-  inject(eve, w.e.d1At1500);
-  await until(() => has(bob, w.e.d1At1500)); // it counts as soon as statement 1 is in ...
-  await until(() => bob.generationOf(w.ada.id) === 2 && bob.parkedCount === 0); // ... both come
-  inject(eve, w.e.d1At3500);
+  // d2 needs both statements: whichever way they reach Bob (the question, a history sync), the
+  // end is the same
+  inject(eve, w.e.d2At3500);
+  await until(() => has(bob, w.e.d2At3500));
+  await until(() => bob.generationOf(w.ada.id) === 2 && bob.parkedCount === 0);
+  inject(eve, w.e.d1At3500); // d1 was not kept by statement 2
   await until(() => bob.dropped['retired key']);
   assert.equal(has(bob, w.e.d1At3500), false);
+});
+
+test('a lost question or answer is asked again; a held message does not wait', async () => {
+  const w = await tale();
+  const { bob, eve } = await pair(w, { chainAskMs: 50 });
+  bob.start(); // the timers of a room run once it is started
+  inject(eve, w.e.d2At3500); // Eve has nothing yet: the first question has no answer
+  await until(() => bob.parkedCount === 1);
+  await feed(eve, [w.e.r1, w.e.r2]);
+  await until(() => has(bob, w.e.d2At3500) && bob.parkedCount === 0);
+  assert.equal(bob.generationOf(w.ada.id), 2);
+});
+
+test('a question names an account and how many statements the asker has', async () => {
+  const w = await tale();
+  const { bob, eve } = await pair(w);
+  await feed(eve, [w.e.r1, w.e.r2]);
+  const toEve = [...bob.peers.values()][0].link;
+  const heard = []; // what Eve sends Bob, in order (a link keeps the order of its frames)
+  const emit = toEve.emit.bind(toEve);
+  toEve.emit = (name, ...rest) => {
+    if (name === 'chat' && JSON.parse(rest[0]).t === 'chain') heard.push(JSON.parse(rest[0]).es);
+    return emit(name, ...rest);
+  };
+  const root = Buffer.from(w.ada.root.pub).toString('base64url');
+  const ask = (frame) => toEve.sendChat(JSON.stringify({ t: 'chain?', ...frame }));
+  const malformed = [{ r: 'x', n: 0 }, { r: root, n: -1 }, { r: root, n: 1.5 }, { r: root }];
+  for (const bad of malformed) ask(bad);
+  ask({ r: root, n: 1 }); // "I have statement 1": only statement 2 is sent
+  await until(() => heard.length >= 1);
+  assert.equal(heard[0].length, 1, 'nothing came back for the malformed questions');
+  assert.equal(statementOf(heard[0][0].body).n, 2);
+  // Bob could not place statement 2 and asked for the rest: it all ends in one chain
+  await until(() => bob.generationOf(w.ada.id) === 2 && bob.parkedCount === 0);
+});
+
+test('statements that arrive at once, twice and out of order, make one chain', async () => {
+  const w = await tale();
+  for (let i = 0; i < 12; i++) {
+    const room = await receiver({ secret: w.secret });
+    const { r1, r2 } = w.e;
+    await Promise.all([r2, r1, r1, r2].map((e) => room.receiveAdmin(e)));
+    await until(() => room.generationOf(w.ada.id) === 2 && room.parkedCount === 0);
+    assert.deepEqual(room.forks, [], 'a statement is not a fork of itself');
+    room.stop();
+  }
 });
 
 test('a linking device brings its statements; once retired, its link is closed', async () => {

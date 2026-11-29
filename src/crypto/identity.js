@@ -23,7 +23,14 @@ export class Identity {
     this.member = id;
     this.cert = null;
   }
+  /** Let go of the private key: a seed in memory is overwritten, a CryptoKey is dropped (it
+   *  cannot be read out anyway). The identity cannot sign afterwards. */
+  erase() {
+    if (this.privateKey instanceof Uint8Array) this.privateKey.fill(0);
+    this.privateKey = null;
+  }
   async sign(data) {
+    if (!this.privateKey) throw new Error('This key was erased');
     if (this.privateKey instanceof Uint8Array) {
       return nacl.sign.detached(data, this.privateKey);
     }
@@ -48,6 +55,19 @@ export async function loadIdentity(kv) {
   }
   const pub = new Uint8Array(await crypto.subtle.exportKey('raw', stored.publicKey));
   return new Identity(stored.privateKey, pub, await peerIdOf(pub));
+}
+
+/** A fresh device key that is not stored yet: { identity, stored }, `stored` being what goes
+ *  under the key 'identity' of the store (see loadIdentity). Protect uses it to give the device
+ *  a key of its own while the root key is erased. */
+export async function newDeviceKey() {
+  if (!(await hasNative(ALG))) { // LEGACY-CURVES
+    const seed = randomBytes(32);
+    return { identity: await identityFromSeed(seed), stored: await sealSeed(seed) };
+  }
+  const stored = await crypto.subtle.generateKey(ALG, false, ['sign', 'verify']);
+  const pub = new Uint8Array(await crypto.subtle.exportKey('raw', stored.publicKey));
+  return { identity: new Identity(stored.privateKey, pub, await peerIdOf(pub)), stored };
 }
 
 /** LEGACY-CURVES: an identity made where WebCrypto lacks Ed25519. If the browser has caught up

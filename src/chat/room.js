@@ -1399,6 +1399,22 @@ export class Room extends Emitter {
     });
   }
 
+  /** Publish the statements of our account's chain that this room lacks, in order (one a room
+   *  holds is skipped, so this is safe to repeat). Resolves to how many went out. */
+  publishChain(statements) {
+    return this.#inTurn(async () => {
+      let sent = 0;
+      for (const bytes of statements) {
+        const res = await this.#chains.preview(bytes);
+        if (res.status === 'new') {
+          await this.#publish(REPLACE, replaceBody(bytes));
+          sent++;
+        } else if (res.status !== 'known') break; // out of order or damaged: nothing after it fits
+      }
+      return sent;
+    });
+  }
+
   /** How many statements the chain of this member has here (0: never protected). */
   generationOf(member) {
     const root = this.#chains.rootOf(member);

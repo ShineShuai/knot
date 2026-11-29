@@ -10,6 +10,7 @@
 // certificates in the main key's place. A device certificate of that kind carries the recovery
 // certificate (`up`), so anyone can check main -> recovery key -> device. One hop only.
 import { fromB64u, toB64u, utf8 } from '../util/bytes.js';
+import { certGShape, verifyCertG, verifyChain } from './chain.js';
 import { peerIdOf, verifySignature } from './identity.js';
 
 const text = (...parts) => utf8.encode(parts.join('|'));
@@ -80,9 +81,24 @@ export async function applyDelegation(identity, kv) {
     await kv.delete('delegate'); // a device linked to itself (an old mistake): not a link at all
     return identity;
   }
+  if (record?.cert?.g !== undefined) return applyChained(identity, record);
   const member = record ? await verifyCert(record.cert) : null;
   if (member && record.cert.d === toB64u(identity.pub)) {
     Object.assign(identity, { member, cert: record.cert });
   }
+  return identity;
+}
+
+/** A device of generation >= 1 (see chain.js): the record carries its certificate and the chain
+ *  (`chain`: statements, base64url). The identity gets `chain` too (bytes), which rooms publish. */
+async function applyChained(identity, record) {
+  const { cert } = record;
+  try {
+    const statements = record.chain.map((s) => fromB64u(s));
+    const checked = await verifyChain(fromB64u(cert.r), statements);
+    const read = checked.ok && certGShape(cert) && cert.d === toB64u(identity.pub)
+      ? await verifyCertG(cert, checked.chain) : null;
+    if (read) Object.assign(identity, { member: read.member, cert, chain: statements });
+  } catch { /* a damaged record: the device is left as it is */ }
   return identity;
 }

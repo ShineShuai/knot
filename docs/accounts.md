@@ -1,7 +1,9 @@
 # The account chain
 
-`src/crypto/chain.js`. Not used by rooms yet (a later step wires it in); this describes the
-formats and the rules it checks. The design behind it is in the accounts design document.
+`src/crypto/chain.js` (the formats and checks) and `src/chat/account-chains.js` (what a room
+holds). Rooms read chains, `replace` envelopes and certificates of generation >= 1; nothing
+creates them yet (Protect, Replace and Join come later). The design behind it is in the accounts
+design document.
 
 An account has a **root key**; the account id is its hash (`peerIdOf`). A **statement** says
 "from now on the account key `t` speaks for the account". Each statement is signed by the key
@@ -40,3 +42,39 @@ peer may make us check at most 64 new statements a minute (`VerifyBudget`); beyo
 `verifyChain` answers `pending` and the work continues later. A made-up chain burns only its
 own peer's budget. Two statements on one `prev` are a fork (`isFork`); a room keeps the first it
 saw and says so.
+
+## In a room
+
+**The `replace` envelope.** One statement, base64url, in `body.s`. It is written by a device of
+the account (its author is the account's member id, which is the hash of `r`), kept forever like
+an `unlink`, not shown, and offered by history sync even when it is older than the other side's
+window. A room accepts it if the author is a member (an open room: always), the account has not
+had `statementsPerDay` (8) statements stored in 24 hours, and the statement follows what the room
+holds. A statement whose predecessor is missing is held and the others are asked.
+
+**Certificates of generation >= 1.** A message carries `cert.g = { k, h }`. It counts if statement
+`k` of the chain the room follows has hash `h`. If the room lacks that chain, the message is
+held (at most 50 per account, 200 in all, 10 minutes) and the room sends `{ t: 'chain?', r, n }`
+(the root key and how many statements it has) on direct links and over the brokers; a device
+that has more answers with `{ t: 'chain', es: [replace envelopes] }`. A link handshake
+(`{ t: 'cert', cert, chain }`) carries the statements for the sender's certificate, so the link
+is known as the account's device at once; they are checked, not stored.
+
+**Which devices are retired.** A device is retired by the first later statement that does not
+keep it (generation 0 devices too), by the end of the account, and the root key by statement 1.
+What it wrote with a stamp below that statement's `ms` stays, the rest is refused ("retired
+key"), and what the room already holds from it with a later stamp is removed when the statement
+arrives (member changes, rules and the statements themselves stay). A retired device's links are
+closed, and a retired device does not publish. An `unlink` written by a device that was retired
+by its stamp counts for nothing, in whatever order they arrive.
+
+**Forks.** Two statements on one `prev`: the room follows the first it saw, keeps both and
+says so (`room.forks`, the `fork` event, the diagnostics). The choice is written down
+(`forks:<room>`) because arrival order is lost with a restart. Messages of a device certified
+by the other branch are refused ("conflicting replacement").
+
+**Cost.** Each peer has its own budget (`chainChecksPerMinute`, `chainChecksBurst`); when it is
+used up the statement is held and tried again after two seconds.
+
+**Not yet.** The "late, old key" label, presence and the join lobby reading certificates of
+generation >= 1, and a device list that follows the chain.

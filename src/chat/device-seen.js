@@ -77,3 +77,15 @@ export class DeviceSeen {
     return changed;
   }
 }
+
+/** Can every device in `rows` ({ pub, pv }: the device list) do what protocol level `level`
+ *  needs? `behind`: devices known to run an older level; `unknown`: devices whose level we have
+ *  not heard (they must open knot once). Protect and Replace wait for { ok: true }. */
+export function levelGate(rows, level) {
+  const [behind, unknown] = [[], []];
+  for (const { pub, pv } of rows) {
+    if (!pv) unknown.push(pub);
+    else if (pv < level) behind.push(pub);
+  }
+  return { ok: !behind.length && !unknown.length, behind, unknown };
+}

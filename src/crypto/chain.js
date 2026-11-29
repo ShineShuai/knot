@@ -12,6 +12,11 @@ import { ByteReader, ByteWriter, concat, equalBytes, fromB64u, sha256, toB64u, u
 import { peerIdOf, verifySignature } from './identity.js';
 
 export const MAX_KEEP = 16;
+/** The protocol level (see version.js) from which an app reads chains, `replace` envelopes and
+ *  certificates of generation >= 1; Protect and Replace wait until every device reports it. */
+export const REPLACE_LEVEL = 6;
+/** The longest statement: 171 bytes and 16 per kept device. */
+export const MAX_STATEMENT_BYTES = 171 + 16 * MAX_KEEP;
 export const NO_KEY = new Uint8Array(32); // the `t` of an `end` statement
 const STATEMENT_TAG = utf8.encode('knot/stmt1');
 const CERT_TAG = utf8.encode('knot/device2');

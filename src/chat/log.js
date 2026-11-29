@@ -1,10 +1,11 @@
 // Ordered, de-duplicated message log with a FIFO cap, plus the set arithmetic
 // used by history sync ("what do you have?" / "here is what you lack").
 import { compareStamps } from '../util/hlc.js';
-import { ADMIN_KINDS, authorIdOf } from './envelope.js';
+import { ADMIN_KINDS, REPLACE, authorIdOf } from './envelope.js';
 
-/** Membership, the room rules and unlinking must outlive the chat history. */
-const isKept = (e) => ADMIN_KINDS.includes(e.kind) || ['unlink', 'policy'].includes(e.kind);
+/** Membership, the room rules, unlinking and the account chains must outlive the chat history. */
+const isKept = (e) => ADMIN_KINDS.includes(e.kind)
+  || ['unlink', 'policy', REPLACE].includes(e.kind);
 
 export const byStamp = (a, b) => compareStamps(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const stampOfId = (id) => parseInt(String(id).split('-')[0], 36) || 0;
@@ -65,7 +66,7 @@ export class MessageLog {
    *  envelopes are included: the UI shows them as short notices ("Bob joined"). */
   timeline() {
     // deletions show as stubs; recovery keys never show; edits and reactions decorate others
-    const hidden = ['del', 'recovery', 'edit', 'react', 'unlink'];
+    const hidden = ['del', 'recovery', 'edit', 'react', 'unlink', REPLACE];
     const items = [...this.#byId.values()].filter((e) => !hidden.includes(e.kind));
     for (const [id, del] of this.#gone) {
       const [ms, c] = id.split('-').map((part) => parseInt(part, 36) || 0);
@@ -109,6 +110,8 @@ export class MessageLog {
   missingFor(theirIds, theirFull, limit = 500) {
     const have = new Set(theirIds);
     const floor = theirFull && theirIds.length ? Math.min(...theirIds.map(stampOfId)) : 0;
-    return this.list().filter((e) => !have.has(e.id) && e.ms >= floor).slice(-limit);
+    // the account chains are few and every device needs them whatever the window says
+    return this.list().filter((e) => !have.has(e.id) && (e.ms >= floor || e.kind === REPLACE))
+      .slice(-limit);
   }
 }

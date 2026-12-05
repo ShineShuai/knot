@@ -67,6 +67,7 @@ const ANSWER_QUIET_MS = 1500; // a relayed answer was heard: do not repeat it
 const RELAY_HAVE_IDS = 40; // ids in a `have` over the brokers (they carry less than a link does)
 const RELAY_GIVE_MAX = 100;
 const RELAY_SYNC_MS = 60_000;
+const WITHHELD_PASSES = 5; // passes over the withheld when the withdrawals change meanwhile
 const PARK_PER_ACCOUNT = 50; // messages kept for one account whose chain we lack
 const PARK_RETRY_MS = 2000; // when a peer's verification budget ran out: try the parked again
 const CHAIN_FRAME_MAX = 20; // statements in one `chain` frame
@@ -1060,7 +1061,12 @@ export class Room extends Emitter {
     const member = authorIdOf(env);
     return [env.cert.d, env.cert.up?.q].some((key) => {
       const from = key && this.#unlinked.get(`${member}|${key}`);
-      return !!from && compareStamps(from, env) <= 0;
+      if (!from) return false;
+      const order = compareStamps(from, env);
+      // the same stamp is the unlink itself: a device that withdraws itself must not cut its own
+      // proof out of the log (that made the withdrawal count, vanish, count again, without end)
+      const itself = order === 0 && env.kind === 'unlink' && env.body.d === key;
+      return order < 0 || (order === 0 && !itself);
     });
   }
 
@@ -1111,14 +1117,17 @@ export class Room extends Emitter {
     if (this.#retryingWithheld) { this.#withheldAgain = true; return; }
     this.#retryingWithheld = true;
     try {
-      do {
+      // a change during a pass asks for one more; a few are plenty, and an envelope that keeps
+      // being withheld and let in again must not keep this going
+      for (let pass = 0; pass < WITHHELD_PASSES; pass++) {
         this.#withheldAgain = false;
         for (const [id, env] of [...this.#withheld]) {
           if (await this.#cutOff(env)) continue;
           this.#withheld.delete(id);
           await this.#ingest(env, null).catch(() => {});
         }
-      } while (this.#withheldAgain);
+        if (!this.#withheldAgain) break;
+      }
     } finally { this.#retryingWithheld = false; }
   }
 

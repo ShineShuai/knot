@@ -30,7 +30,9 @@ export async function prepareProtect(root, { code, passphrase, keep = [], alias,
       r: root.pub, d: fresh.identity.pub, name: alias, k: 1, h: statement.hash, ms,
     });
     return {
-      marker: { v: 1, statement: statement.bytes, cert, stored: fresh.stored },
+      marker: {
+        v: 1, statement: statement.bytes, cert, stored: fresh.stored, rv: account.rendezvous.slice(),
+      },
       member: root.id, statement: statement.bytes,
     };
   } finally { account.erase(); }
@@ -43,7 +45,8 @@ export async function commitProtect(kv) {
   const marker = await kv.get(MARKER);
   if (!marker?.stored || !marker.cert || !parseStatement(marker.statement)) return false;
   await kv.put('identity', marker.stored);
-  await kv.put('delegate', { cert: marker.cert, chain: [toB64u(marker.statement)] });
+  const rv = marker.rv ? toB64u(marker.rv) : undefined; // the channel new devices meet on
+  await kv.put('delegate', { cert: marker.cert, chain: [toB64u(marker.statement)], rv });
   await kv.delete(MARKER);
   return true;
 }

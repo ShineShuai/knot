@@ -40,7 +40,8 @@ test('Protect: statement 1 under the root key, a certificate under the account k
   // the account key is the one the code and passphrase make, and nothing else holds it
   const again = await deriveAccount(code, PASS);
   assert.deepEqual([...again.key.pub], [...st.t]);
-  assert.deepEqual(Object.keys(marker).sort(), ['cert', 'statement', 'stored', 'v']);
+  assert.deepEqual(Object.keys(marker).sort(), ['cert', 'rv', 'statement', 'stored', 'v']);
+  assert.deepEqual([...marker.rv], [...again.rendezvous], 'the channel new devices meet on');
   assert.equal(st.keep.length, 2);
   again.erase();
 });

@@ -127,3 +127,21 @@ its button opens the dialog in `ui/protect-flow.js`:
 
 The protocol level Protect needs can be lowered for tests (`opts.protectLevel`); the app never
 does.
+
+## Join (the local half)
+
+`src/crypto/join.js` and `AppModel.joinAccount`: on a device that has no account of its own (no
+certificate, no rooms, no linked devices) the person types the safety code and passphrase and
+gives the proof (`parseProof`: statements as base64url, one to a line). `previewJoin` is the typing
+check: it derives the account key, finds it in the proof and says which account and generation it
+speaks for (`{ member, generation }`), or why not (`JoinError`: `bad_proof` for a proof that is not
+a chain of one account, `wrong_pair` for a key the proof does not name, `old_sheet` for the key of
+an earlier generation, `ended` for a closed account). `joinAccount` then makes a device key,
+certifies it with the account key for that generation, erases the account key and writes one
+record (`join`) that the next start finishes (`commitJoin` in `main.js`), as Protect does.
+
+Only the latest generation joins: a later statement replaced the earlier key and its `keep` list
+names only devices that existed, so a device certified by an older generation would be retired at
+once. The device also keeps the rendezvous secret that the pair makes (in the `delegate` record;
+Protect keeps it too), the channel on which a new device and the devices that are online will
+meet. Rooms and settings come from such a device afterwards (not built yet).

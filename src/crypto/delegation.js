@@ -98,7 +98,11 @@ async function applyChained(identity, record) {
     const checked = await verifyChain(fromB64u(cert.r), statements);
     const read = checked.ok && certGShape(cert) && cert.d === toB64u(identity.pub)
       ? await verifyCertG(cert, checked.chain) : null;
-    if (read) Object.assign(identity, { member: read.member, cert, chain: statements });
+    if (read) {
+      Object.assign(identity, { member: read.member, cert, chain: statements });
+      const rv = typeof record.rv === 'string' ? fromB64u(record.rv) : null;
+      if (rv?.length === 32) identity.rendezvous = rv; // where a new device of the account meets ours
+    }
   } catch { /* a damaged record: the device is left as it is */ }
   return identity;
 }

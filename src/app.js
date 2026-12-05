@@ -6,6 +6,7 @@ import { Emitter } from './util/emitter.js';
 import { PROTOCOL } from './version.js';
 import { DeviceSeen, levelGate } from './chat/device-seen.js';
 import { REPLACE_LEVEL } from './crypto/chain.js';
+import { JOIN_MARKER, checkJoin, commitJoin, prepareJoin } from './crypto/join.js';
 import { MARKER, commitProtect, prepareProtect, proofText } from './crypto/protect.js';
 import { makeSafetyCode } from './crypto/safety-code.js';
 import { fromB64u, toB64u } from './util/bytes.js';
@@ -212,6 +213,27 @@ export class AppModel extends Emitter {
     this.identity.erase();
     const proof = proofText([made.statement]);
     return { code: code.text, proof, member: made.member, reload: true };
+  }
+
+  /** Join an account on this device (design 5.2). The typing check first: `previewJoin` says
+   *  which account and generation the pair and the proof name, for the screen to confirm. */
+  previewJoin({ code, passphrase, proof }) { return checkJoin({ code, passphrase, proof }); }
+
+  /** Join the account that `code` (the safety code as text), `passphrase` (null: none) and
+   *  `proof` (its statements, bytes) name: this device gets a key of its own certified for that
+   *  account, and restarts as one of its devices (`reload`). Only a device that has no account of
+   *  its own yet may do it: no certificate, no rooms and no linked devices (a device with data
+   *  makes a new identity by the Move wizard, which resets it first). */
+  async joinAccount({ code, passphrase, proof, alias }) {
+    if (this.identity.cert || this.rooms.size > 0 || this.#paired) {
+      throw new Error('This device has an account of its own already');
+    }
+    const name = (alias || suggestAlias() || 'device').slice(0, ALIAS_MAX);
+    const made = await prepareJoin({ code, passphrase, proof, alias: name });
+    await this.kv.put(JOIN_MARKER, made.marker);
+    await commitJoin(this.kv);
+    this.identity.erase();
+    return { member: made.member, generation: made.generation, reload: true };
   }
 
   /** Give a device an alias of the person's choice (any of our devices may rename any). A taken

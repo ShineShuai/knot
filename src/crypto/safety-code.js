@@ -102,6 +102,21 @@ export const canonicalPassphrase = (text) => String(text ?? '').normalize('NFKC'
 /** Does this passphrase meet the minimum (in code points of its canonical form)? */
 export const passphraseOk = (text) => [...canonicalPassphrase(text)].length >= MIN_PASSPHRASE;
 
+/** An advisory estimate of how easy a passphrase is to guess, never a rule: { bits, level } with
+ *  level `short` (under the minimum), `weak`, `ok` or `good`. Counted as NIST SP 800-63-2 does
+ *  for text a person chose: 4 bits for the first character, 2 each up to the 8th, 1.5 up to the
+ *  20th, 1 after. The count is made on the canonical form, so capitals add nothing; a passphrase
+ *  of one or two characters repeated, or of a plain run (abcdefgh, 12345678), is `weak`. */
+export function passphraseHint(text) {
+  const chars = [...canonicalPassphrase(text)];
+  if (chars.length < MIN_PASSPHRASE) return { bits: 0, level: 'short' };
+  let bits = chars.reduce((sum, _, i) => sum + (i === 0 ? 4 : i < 8 ? 2 : i < 20 ? 1.5 : 1), 0);
+  const steps = chars.slice(1).map((ch, i) => ch.codePointAt(0) - chars[i].codePointAt(0));
+  const run = steps.filter((d) => d === 1 || d === -1 || d === 0).length >= chars.length - 2;
+  if (run || new Set(chars).size <= 2) bits = Math.min(bits, 12);
+  return { bits, level: bits < 24 ? 'weak' : bits < 34 ? 'ok' : 'good' };
+}
+
 /** The account key and the rendezvous secret for a code and a passphrase (`null`: no passphrase;
  *  an empty or short one is refused). Resolves to { key: an Identity, rendezvous: 32 bytes,
  *  erase() } (call it as soon as the key has signed). About 0.1 s on a desktop, the slowest

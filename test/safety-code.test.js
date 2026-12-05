@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SafetyCodeError, canonicalPassphrase, deriveAccount, makeSafetyCode, passphraseOk, readSafetyCode,
+  SafetyCodeError, canonicalPassphrase, deriveAccount, makeSafetyCode, passphraseHint, passphraseOk,
+  readSafetyCode,
 } from '../src/crypto/safety-code.js';
 import { verifySignature } from '../src/crypto/identity.js';
 import { toB64u } from '../src/util/bytes.js';
@@ -92,4 +93,17 @@ test('a short passphrase is refused, none (null) is a choice, newer is not guess
   const none = await deriveAccount(code, null);
   assert.equal(none.key.pub.length, 32);
   none.erase();
+});
+
+test('the meter is advice: runs and repeats are weak, a few words are good, capitals add nothing', () => {
+  const level = (text) => passphraseHint(text).level;
+  assert.equal(level('short'), 'short');
+  for (const weak of ['aaaaaaaa', '12345678', 'abcdefgh', 'abababab', 'x7#k9!qz']) {
+    assert.equal(level(weak), 'weak', weak);
+  }
+  assert.equal(level('Correct Horse'), 'ok');
+  assert.equal(level('correct horse battery staple'), 'good');
+  assert.equal(passphraseHint('Correct HORSE').bits, passphraseHint('correct horse').bits);
+  assert.ok(passphraseHint('correct horse battery').bits > passphraseHint('correct horse').bits);
+  assert.equal(passphraseHint('ａｂｃｄｅｆｇｈｉｊ').bits, passphraseHint('abcdefghij').bits, 'NFKC');
 });

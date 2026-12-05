@@ -101,3 +101,29 @@ Protect waits until every device kept reports protocol level `REPLACE_LEVEL` (6)
 version `PROTOCOL` is still 5, so the screen cannot offer it yet.
 
 `makeEnd` (chain.js) makes the `end` statement; nothing in the app uses it before the move flow.
+
+## Protect, as the person sees it
+
+The devices page of an original device has a "Protect your account" section (`ui/settings-devices.js`);
+its button opens the dialog in `ui/protect-flow.js`:
+
+1. **The dialog.** What Protect does; the passphrase typed twice (hidden, never capitalised or
+   corrected by the keyboard) with an advisory meter (`passphraseHint`: easy to guess, fine, good;
+   never a rule beyond the 8 characters); a box for no passphrase, which asks once more with a
+   warning; the other devices to keep, all ticked (an unticked one is switched off for good by
+   statement 1); and, while a device to keep is old or not yet heard from, the reason and a
+   disabled button. The button is off for the whole page while this build itself is too old.
+2. **The sheet.** After `protectAccount` the dialog shows the safety code (large, with a copy
+   button), the account id, the proof (copy button and QR code) and a Print button. The code is
+   shown once and kept nowhere; closing the sheet before the box "I have saved the safety code"
+   is ticked asks first, and the device restarts when it closes, because the key it held is gone.
+   Printing adds a block that only a printer shows (`ui/print-sheet.js`, `@media print` in
+   `css/app.css`) and removes it afterwards; the passphrase is never printed.
+3. **Afterwards.** The page of a protected account says so, lists its devices (no original
+   device), offers the proof to copy or print again (no code), says that adding a device comes
+   with a later update, and lets this device leave the account.
+4. **The bar** (`ui/protect-bar.js`) asks again on an original device that has a room, unless
+   "Later" was pressed in the last week, and only where this build can protect.
+
+The protocol level Protect needs can be lowered for tests (`opts.protectLevel`); the app never
+does.

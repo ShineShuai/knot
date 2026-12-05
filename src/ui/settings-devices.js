@@ -4,6 +4,8 @@ import { suggestAlias } from '../chat/device-sync.js';
 import { ALIAS_MAX } from '../chat/envelope.js';
 import { h } from './dom.js';
 import { t } from './i18n.js';
+import { printSheet } from './print-sheet.js';
+import { ProtectFlow, gateNotes, protectLevel } from './protect-flow.js';
 import { RecoverySection } from './settings-recovery.js';
 import { applyBar } from './settings-shell.js';
 
@@ -45,12 +47,14 @@ export class DevicesPage {
     };
     draw();
     bar.watch(holder);
+    if (model.isProtected) return this.#protectedPage(holder, bar);
     return model.isLinked
       ? h('div', {}, h('p', {}, t('linkIntro')),
         h('p', {}, t('linkedTo', { id: model.identity.member.slice(0, 4) })),
         holder, bar.node, this.#separate(), h('p', { class: 'muted' }, t('recoveryLinkedNote')))
       : h('div', {}, h('p', {}, t('linkIntro')),
         h('section', {}, h('h3', {}, t('devicesYours')), holder, bar.node),
+        this.#protectSection(),
         h('section', {}, h('h3', {}, t('linkNew')), h('p', {}, t('linkNewHelp')),
           this.#linkNewDevice(draw)),
         h('section', {}, h('h3', {}, t('linkThis')), h('p', {}, t('linkThisHelp')),
@@ -58,6 +62,36 @@ export class DevicesPage {
         h('section', {}, h('h3', {}, t('idRecoveryTitle')), new RecoverySection(this.ui).make()),
         h('section', {}, h('h3', {}, t('recoveryRestoreTitle')),
           new RecoverySection(this.ui).restore()));
+  }
+
+  /** Original device, not protected yet: what Protect does and the button for it. It is off
+   *  while this build is too old for it; devices to keep that are old are for the dialog. */
+  #protectSection() {
+    const { model } = this.ui;
+    const self = model.deviceRows().find((row) => row.self);
+    const gate = model.replaceGate({ keep: [self.pub], level: protectLevel(this.ui) });
+    return h('section', {}, h('h3', {}, t('protectTitle')), h('p', {}, t('protectIntro')),
+      ...gateNotes(model, gate).map((text) => h('p', { class: 'warn' }, text)),
+      h('button', {
+        class: 'primary', disabled: !gate.ok,
+        onclick: () => new ProtectFlow(this.ui).open(),
+      }, t('protectStart')));
+  }
+
+  /** Protected account: what that means, the devices, the proof (public) to keep or print. */
+  #protectedPage(holder, bar) {
+    const { model, kit } = this.ui;
+    const proof = model.accountProof;
+    const joined = proof.join('\n');
+    return h('div', {}, h('h3', {}, t('protectedTitle')), h('p', {}, t('protectedIntro')),
+      h('section', {}, h('h3', {}, t('devicesYours')), holder, bar.node),
+      h('section', {}, h('h3', {}, t('protectedProofTitle')), h('p', {}, t('protectedProofHelp')),
+        kit.copyField(joined, 3), kit.qr(joined),
+        h('button', {
+          onclick: () => printSheet({ code: null, member: model.identity.member, proof }),
+        }, t('protectPrint'))),
+      h('p', { class: 'muted' }, t('protectedNoJoin')),
+      this.#separate(true));
   }
 
   /** The devices with their aliases, and what Apply does with the names typed there. */
@@ -111,14 +145,14 @@ export class DevicesPage {
   }
 
   /** A linked device leaves the original device and becomes a device of its own. */
-  #separate() {
+  #separate(protectedAccount = false) {
     return h('p', {}, h('button', {
       class: 'ghost',
       onclick: async () => {
-        if (!confirm(t('leaveLinkConfirm'))) return;
+        if (!confirm(t(protectedAccount ? 'leaveProtectedConfirm' : 'leaveLinkConfirm'))) return;
         try { await this.ui.model.leaveLink(); } catch (err) { this.ui.notify(err.message); }
       },
-    }, t('leaveLink')));
+    }, t(protectedAccount ? 'leaveProtected' : 'leaveLink')));
   }
 
   /** Original device: paste or scan the new device's code, show the answer. */

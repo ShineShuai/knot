@@ -68,6 +68,7 @@ const RELAY_HAVE_IDS = 40; // ids in a `have` over the brokers (they carry less 
 const RELAY_GIVE_MAX = 100;
 const RELAY_SYNC_MS = 60_000;
 const WITHHELD_PASSES = 5; // passes over the withheld when the withdrawals change meanwhile
+const RETRY_PASSES = 5; // passes over the held messages when the member list grows meanwhile
 const PARK_PER_ACCOUNT = 50; // messages kept for one account whose chain we lack
 const PARK_RETRY_MS = 2000; // when a peer's verification budget ran out: try the parked again
 const CHAIN_FRAME_MAX = 20; // statements in one `chain` frame
@@ -998,17 +999,22 @@ export class Room extends Emitter {
     this.emit('pending', this.#pending.size);
   }
 
-  #retrying = false;
+  #retrying = false; #retryAgain = false;
   /** The member list grew: the messages that waited for it get another look. */
   async #retryPending() {
-    if (this.#retrying || !this.#pending.size) return;
+    if (!this.#pending.size) return;
+    if (this.#retrying) { this.#retryAgain = true; return; } // the list grew during a pass
     this.#retrying = true;
     try {
-      for (const [id, { env }] of [...this.#pending]) {
-        const author = authorIdOf(env);
-        if (!this.roster.isMember(author) && !this.roster.revoked.has(author)) continue;
-        this.#pending.delete(id);
-        await this.#ingest(env, null).catch(() => {});
+      for (let pass = 0; pass < RETRY_PASSES; pass++) {
+        this.#retryAgain = false;
+        for (const [id, { env }] of [...this.#pending]) {
+          const author = authorIdOf(env);
+          if (!this.roster.isMember(author) && !this.roster.revoked.has(author)) continue;
+          this.#pending.delete(id);
+          await this.#ingest(env, null).catch(() => {});
+        }
+        if (!this.#retryAgain) break;
       }
     } finally {
       this.#retrying = false;
@@ -1585,6 +1591,8 @@ export class Room extends Emitter {
     const doomed = env.kind === 'del' ? this.log.get(env.body.id) : null;
     const orphans = env.kind === 'del' ? this.#decorations(env.body.id) : [];
     if (!this.log.add(env)) return false;
+    // a copy held for want of a member list is no longer held, whichever way the message got in
+    if (this.#pending.delete(env.id)) this.emit('pending', this.#pending.size);
     this.#noteDevice(env);
     if (env.kind === POLICY) this.policy.set(env);
     this.log.drop([...stale, ...orphans]);

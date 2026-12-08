@@ -487,6 +487,8 @@ test('a linked device can leave the original device on its own', async () => {
   await until(() => main.paired && one.phone.paired, 8000);
   let heard = 0;
   one.phone.on('unlinked', () => heard++);
+  // leaving travels over the link between the two: wait until there is one
+  await until(() => main.deviceRows().find((r) => r.pub === one.pub)?.online, 8000);
   await one.phone.leaveLink();
   assert.equal(heard, 1);
   assert.ok(!(await one.kv.get('delegate')));

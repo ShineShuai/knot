@@ -14,6 +14,7 @@ import { VERSION } from '../version.js';
 import { buildInfo, versionLabel } from '../build.js';
 import { dragHasFiles } from './attach.js';
 import { BackupBar } from './backup-bar.js';
+import { JoinFlow, waitPanel } from './join-flow.js';
 import { ProtectBar } from './protect-bar.js';
 import { CallPanel } from './call-view.js';
 import { Composer } from './composer.js';
@@ -87,6 +88,10 @@ class Ui {
     this.opts.folder?.on('state', () => this.#drawFolderBar());
     this.model.on('restored', () => this.#drawRestoredBar());
     this.model.on('joined', () => this.#drawJoinedBar());
+    this.model.on('join', (status) => { // a device that joined: waiting, replaced, let in
+      if (status === 'granted') this.notify(t('joinGranted'));
+      if (!this.#current) this.renderStage();
+    });
     globalThis.navigator?.serviceWorker?.addEventListener?.( // a clicked notification
       'message', (e) => e.data?.knot === 'open-room' && this.#openRoom(e.data.room),
     );
@@ -364,11 +369,17 @@ class Ui {
     this.composer.reset();
     this.messages.reset();
     const room = this.#current;
+    if (!room && this.model.awaitingGrant) { // joined; nothing here until a device lets it in
+      this.stage.replaceChildren(waitPanel(this));
+      return;
+    }
     if (!room) {
       this.stage.replaceChildren(
         h('div', { class: 'empty' }, h('h2', {}, t('noRoomTitle')), h('p', {}, t('noRoomHelp')),
           this.model.isLinked ? null : h('p', {}, t('noRoomLink'), ' ',
             h('button', { onclick: () => this.settingsDialogs.devices() }, t('linkThis'))),
+          this.model.canJoin ? h('p', {}, t('noRoomJoin'), ' ',
+            h('button', { onclick: () => new JoinFlow(this).open() }, t('joinStart'))) : null,
           h('p', {}, t('noRoomIdentity'), ' ',
             h('button', { onclick: () => this.settingsDialogs.devices() }, t('restoreIdentity'))),
           h('p', {}, t('noRoomRestore'), ' ',

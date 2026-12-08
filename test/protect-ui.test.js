@@ -187,7 +187,7 @@ test('devices to keep: ticked by default, one that cannot be kept holds Protect 
   assert.deepEqual(calls.map((c) => c.keep), [[]], 'the phone was left out of statement 1');
 });
 
-test('a protected account: its page shows the proof, no way to add a device yet, no original device', async () => {
+test('a protected account: its page shows the proof and how to add a device', async () => {
   const kv = new MemoryKV();
   const first = await person({}, kv);
   await first.model.addRoom(newRoomSecret(), 'Club');
@@ -198,7 +198,7 @@ test('a protected account: its page shows the proof, no way to add a device yet,
   await openDevices(p);
   assert.match(dialog(p).textContent, /Your account is protected/);
   assert.deepEqual(shown(p)[0].value.split('\n'), proof);
-  assert.match(dialog(p).textContent, /comes with a later update/);
+  assert.match(dialog(p).textContent, /open Settings, then Devices, then Join my account/);
   assert.equal(/Add a new device to this one|Create code|Protect…/.test(dialog(p).textContent), false);
   assert.equal(/original device|can link devices/.test(dialog(p).textContent), false);
   assert.equal(p.model.deviceRows().some((row) => row.original), false, 'no original device');

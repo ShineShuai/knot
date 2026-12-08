@@ -120,8 +120,8 @@ its button opens the dialog in `ui/protect-flow.js`:
    Printing adds a block that only a printer shows (`ui/print-sheet.js`, `@media print` in
    `css/app.css`) and removes it afterwards; the passphrase is never printed.
 3. **Afterwards.** The page of a protected account says so, lists its devices (no original
-   device), offers the proof to copy or print again (no code), says that adding a device comes
-   with a later update, and lets this device leave the account.
+   device), says how to add a device, offers the proof to copy or print again (no code) and
+   Check my sheet, and lets this device leave the account.
 4. **The bar** (`ui/protect-bar.js`) asks again on an original device that has a room, unless
    "Later" was pressed in the last week, and only where this build can protect.
 
@@ -186,3 +186,32 @@ joined device, once.
 device".
 A device does not announce what joined before it did (the stamp of `j:` against its own certificate)
 nor itself. The notice is kept in `joined` and goes when the device is removed.
+
+## Join and Check my sheet, as the person sees them
+
+`ui/join-flow.js`; `AppModel.canJoin`, `previewJoin`, `joinAccount`, `checkSheet`, `joinStatus`.
+
+1. **Where.** The devices page of a device that is not linked has a "Join my account" section; so
+   does the empty stage ("Is your account protected by a safety code?"). Only a device with
+   nothing of its own can join (`canJoin`: no certificate, no rooms, no linked devices); any other
+   is told so in the section, with what to do (a browser profile without knot data, or clearing
+   the data of this site, which deletes its rooms), and gets no button.
+2. **The dialog.** The safety code and the passphrase (hidden, never corrected by the keyboard; a
+   box for an account without one), the proof (paste or scan its QR code: `kit.codeInput`), the
+   name of this device, and Check. The check (`previewJoin`) says "This joins account a1b2c3,
+   generation 2. Correct?" and only then is Join enabled; anything typed afterwards withdraws the
+   yes. A mistake gets its own sentence (`joinErr_<code>`): not a safety code, a typo in the code
+   (its check characters), a newer code version, a passphrase under 8 characters, a pair that does
+   not belong to the account (a typo or a wrong passphrase), a sheet that a newer one replaced, a
+   closed account, a proof that is not a chain. Join asks once more, then `joinAccount` (the
+   device restarts). The typed pair is emptied when the dialog closes.
+3. **Waiting.** After the restart a device that has nothing (`awaitingGrant`) shows a waiting
+   screen in the stage, and a section on its devices page, until a device of the account lets it
+   in: connecting or waiting ("Open knot on a device you already use and keep it open"), offline
+   (no broker is on, with a button to the network settings), replaced (a newer sheet replaced the
+   one typed: take this device out of the account and join again), and a short notice when it was
+   let in. `joinStatus` and the event `join` drive it.
+4. **Check my sheet.** On the page of a protected account: type the code and passphrase of a
+   sheet you keep; `checkSheet` checks them against the chain this device holds and says "This
+   sheet matches account a1b2c3 (generation 2)" or the same sentences as above. Nothing is
+   stored, and the typed pair is emptied when the dialog closes.

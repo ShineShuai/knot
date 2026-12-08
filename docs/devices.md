@@ -156,6 +156,12 @@ forward, so a room read on one device is not unread on the others. Rooms and mar
 only while there are other devices (linking records the ones that exist), and a leave is announced
 before the links close.
 
+Protected accounts: `h:rv` (the rendezvous secret) and `h:chain` (the statements, base64url; only
+a longer list replaces the one held) are shared by the devices of a protected account, and
+`j:<device key>` (the alias of a device that joined with the safety code) is written once, by the
+device that let it in; the others say "a device joined" (accounts document, "the rendezvous
+channel"). An older version ignores these items as unknown keys.
+
 ## Identity recovery
 
 The main key lives only on the original device and cannot be read out of it. If that device loses its
@@ -209,7 +215,8 @@ id, or a valid certificate for it) count there. The original device makes the se
 another device; it reaches the others in the grant and later in the shared state. It does not
 change when a device is unlinked: the unlinked device is refused (a `d:` record, see above)
 wherever that is known, which a device that was offline then learns from the other devices when it
-connects.
+connects. A protected account has no original device; the first device that lets a new one in
+makes the secret if there is none (see the accounts document, "the rendezvous channel").
 
 ## One tab per browser profile
 

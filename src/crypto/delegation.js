@@ -102,6 +102,7 @@ async function applyChained(identity, record) {
       Object.assign(identity, { member: read.member, cert, chain: statements });
       const rv = typeof record.rv === 'string' ? fromB64u(record.rv) : null;
       if (rv?.length === 32) identity.rendezvous = rv; // where a new device of the account meets ours
+      identity.awaiting = record.awaiting === true; // joined, and not given the working secret yet
     }
   } catch { /* a damaged record: the device is left as it is */ }
   return identity;

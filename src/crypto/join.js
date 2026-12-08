@@ -101,8 +101,10 @@ export async function commitJoin(kv) {
   const marker = await kv.get(JOIN_MARKER);
   if (!marker?.stored || !marker.cert || !Array.isArray(marker.chain)) return false;
   await kv.put('identity', marker.stored);
+  // `awaiting`: it has no working secret yet (see AppModel.awaitingGrant)
   await kv.put('delegate', {
     cert: marker.cert, chain: marker.chain.map((s) => toB64u(s)), rv: toB64u(marker.rv),
+    awaiting: true,
   });
   await kv.delete(JOIN_MARKER);
   return true;

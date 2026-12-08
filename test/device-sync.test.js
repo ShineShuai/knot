@@ -466,6 +466,8 @@ test('a withdrawn device starts over as a device of its own, which can link othe
   await until(() => main.paired && one.phone.paired, 8000);
   let heard = 0;
   one.phone.on('unlinked', () => heard++);
+  // the removal travels over the link between the two: wait until there is one
+  await until(() => main.deviceRows().find((r) => r.pub === one.pub)?.online, 8000);
   await main.unlinkDevice(one.pub);
   await until(() => heard === 1, 8000); // it hears it even when it shares no room
   assert.ok(!(await one.kv.get('delegate')), 'no longer linked');

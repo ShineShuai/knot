@@ -77,14 +77,16 @@ class Ui {
     this.backupBar = new BackupBar(this);
     this.protectBar = new ProtectBar(this);
     this.restoredBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
+    this.joinedBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
     this.root.replaceChildren(
-      this.updateBar, this.folderBar, this.restoredBar, this.backupBar.node,
+      this.updateBar, this.folderBar, this.restoredBar, this.joinedBar, this.backupBar.node,
       this.protectBar.node, this.shell,
       this.callPanel.element, this.toast, this.dialog,
     );
     this.opts.updates?.on('update', () => { this.#updateReady = true; this.#drawUpdateBar(); });
     this.opts.folder?.on('state', () => this.#drawFolderBar());
     this.model.on('restored', () => this.#drawRestoredBar());
+    this.model.on('joined', () => this.#drawJoinedBar());
     globalThis.navigator?.serviceWorker?.addEventListener?.( // a clicked notification
       'message', (e) => e.data?.knot === 'open-room' && this.#openRoom(e.data.room),
     );
@@ -126,6 +128,7 @@ class Ui {
     this.#drawUpdateBar();
     this.#drawFolderBar();
     this.#drawRestoredBar();
+    this.#drawJoinedBar();
     this.backupBar.start();
     this.protectBar.start();
     return this;
@@ -211,6 +214,26 @@ class Ui {
         for (const q of new Set(notices.map((d) => d.q))) await model.cancelRecovery(q);
         this.notify(t('recoveryCancelled'));
       } }, t('restoredBarCancel')),
+    );
+  }
+
+  /** A device joined with the safety code: said until the person acknowledges it (design D14).
+   *  One device can be removed from here; for more, the device list. */
+  #drawJoinedBar() {
+    const { model } = this;
+    const notices = model.joinedNotices;
+    this.joinedBar.hidden = !notices.length;
+    if (!notices.length) return;
+    const names = notices.map((d) => plain(d.name)).join(', ');
+    this.joinedBar.replaceChildren(
+      h('span', {}, t('joinedBar', { names })),
+      h('button', { onclick: () => this.settingsDialogs.devices() }, t('joinedBarOpen')),
+      h('button', { class: 'ghost', onclick: () => model.dismissJoined() }, t('joinedBarOk')),
+      ...(notices.length === 1 ? [h('button', { class: 'ghost', onclick: async () => {
+        if (confirm(t('devicesUnlinkConfirm', { name: notices[0].name }))) {
+          await model.unlinkDevice(notices[0].pub);
+        }
+      } }, t('joinedBarRemove'))] : []),
     );
   }
 

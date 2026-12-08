@@ -1,0 +1,72 @@
+// The items that a protected account's devices share (see chat/device-sync.js): the rendezvous
+// secret, the proof (only ever longer) and the mark of a device that joined (written once).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULTS } from '../src/config.js';
+import {
+  CHAIN, DeviceSync, RENDEZVOUS, joinedKey,
+} from '../src/chat/device-sync.js';
+import { MemoryKV } from '../src/store/kv.js';
+
+const PUB = 'B'.repeat(43);
+const stmt = (n) => `${String.fromCharCode(65 + n)}`.repeat(40); // a base64url text
+const stamp = (v, ms, by = 'dev2') => ({ v, ms, c: 0, by });
+const sync = async (id = 'dev1') => {
+  const s = new DeviceSync({ kv: new MemoryKV(), settings: { ...DEFAULTS }, deviceId: id });
+  await s.load();
+  return s;
+};
+
+test('the rendezvous secret is 43 base64url characters', async () => {
+  const s = await sync();
+  await assert.rejects(s.set({ [RENDEZVOUS]: 'short' }), /invalid/);
+  await assert.rejects(s.set({ [RENDEZVOUS]: `${'A'.repeat(42)}!` }), /invalid/);
+  const sent = await s.set({ [RENDEZVOUS]: 'R'.repeat(43) });
+  assert.deepEqual(Object.keys(sent), [RENDEZVOUS]);
+  assert.equal(s.value(RENDEZVOUS), 'R'.repeat(43));
+  assert.equal(s.has(RENDEZVOUS), true);
+  assert.equal(s.has(CHAIN), false);
+});
+
+test('the proof is a list of statements and only ever gets longer', async () => {
+  const s = await sync();
+  await assert.rejects(s.set({ [CHAIN]: [] }), /invalid/, 'a proof has a statement');
+  await assert.rejects(s.set({ [CHAIN]: ['not base64!'] }), /invalid/);
+  await assert.rejects(s.set({ [CHAIN]: Array(101).fill(stmt(0)) }), /invalid/);
+  await s.set({ [CHAIN]: [stmt(0), stmt(1)] });
+  assert.deepEqual(await s.set({ [CHAIN]: [stmt(0)] }), {}, 'a shorter list is not news');
+  assert.deepEqual(await s.set({ [CHAIN]: [stmt(2), stmt(3)] }), {}, 'nor is one as long');
+  await s.set({ [CHAIN]: [stmt(0), stmt(1), stmt(2)] });
+  assert.equal(s.value(CHAIN).length, 3);
+  // from another device: newer stamp or not, only the longer list wins
+  const old = Date.now() - 10_000;
+  assert.deepEqual(await s.merge({ [CHAIN]: stamp([stmt(0)], Date.now() + 1000) }), {});
+  assert.equal(s.value(CHAIN).length, 3);
+  const longer = await s.merge({ [CHAIN]: stamp(Array(4).fill(stmt(0)), old) });
+  assert.deepEqual(Object.keys(longer), [CHAIN]);
+  assert.equal(s.value(CHAIN).length, 4);
+});
+
+test('the mark of a device that joined is its alias, written once', async () => {
+  const s = await sync();
+  const key = joinedKey(PUB);
+  await assert.rejects(s.set({ [key]: '' }), /invalid/);
+  await assert.rejects(s.set({ [key]: null }), /invalid/);
+  await assert.rejects(s.set({ [key]: 'x'.repeat(17) }), /invalid/);
+  await assert.rejects(s.set({ 'j:short': 'Phone' }), /not shared/);
+  assert.deepEqual(Object.keys(await s.set({ [key]: 'Phone' })), [key]);
+  assert.deepEqual(await s.set({ [key]: 'Tablet' }), {}, 'not rewritten here');
+  const later = { [key]: stamp('Tablet', Date.now() + 1000) };
+  assert.deepEqual(await s.merge(later), {}, 'nor from another device, however new');
+  assert.equal(s.value(key), 'Phone');
+});
+
+test('the items survive a restart', async () => {
+  const s = await sync();
+  await s.set({ [RENDEZVOUS]: 'R'.repeat(43), [CHAIN]: [stmt(0)], [joinedKey(PUB)]: 'Phone' });
+  const again = new DeviceSync({ kv: s.kv, settings: { ...DEFAULTS }, deviceId: 'dev1' });
+  await again.load();
+  assert.equal(again.value(RENDEZVOUS), 'R'.repeat(43));
+  assert.deepEqual(again.value(CHAIN), [stmt(0)]);
+  assert.equal(again.value(joinedKey(PUB)), 'Phone');
+});

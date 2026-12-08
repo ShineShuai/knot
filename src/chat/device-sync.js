@@ -12,6 +12,10 @@
 //   p:<room id>      our own choices for that room: { mute?: true, previews?: 'auto'|'tap'|'off',
 //                    name?: our own name for it }; null once there are none
 //   c:devices        the secret of the channel where our devices meet when they share no room
+//   h:rv             the rendezvous secret of a protected account: where a new device calls
+//   h:chain          the statements of a protected account (the proof); only ever gets longer
+//   j:<device key>   a device joined with the safety code: its alias (set once, by the device
+//                    that let it in; the others say "a device joined")
 import { saveSettings } from '../config.js';
 import { HLC, MAX_FUTURE_MS, compareStamps } from '../util/hlc.js';
 import { ALIAS_MAX, isAlias } from './envelope.js';
@@ -29,7 +33,12 @@ export const roomKey = (id) => `r:${id}`;
 export const readKey = (id) => `k:${id}`;
 export const prefKey = (id) => `p:${id}`;
 export const CHANNEL = 'c:devices';
+export const RENDEZVOUS = 'h:rv';
+export const CHAIN = 'h:chain';
+export const joinedKey = (pub) => `j:${pub}`;
 const DEVICE = /^d:[A-Za-z0-9_-]{43}$/;
+const JOINED = /^j:[A-Za-z0-9_-]{43}$/;
+const MAX_STATEMENTS = 100;
 const ROOM = /^r:[A-Za-z0-9_-]{16}$/;
 const READ = /^k:[A-Za-z0-9_-]{16}$/;
 const PREF = /^p:[A-Za-z0-9_-]{16}$/;
@@ -50,6 +59,7 @@ const CHECKS = {
   imagePreviews: (v) => PREVIEW_MODES.includes(v),
 };
 const B64U = /^[A-Za-z0-9_-]+$/;
+const statementText = (x) => typeof x === 'string' && x.length <= 600 && B64U.test(x);
 const validRoom = (v) => v === null || (!!v && typeof v === 'object'
   && Object.keys(v).every((k) => ['s', 'l', 'o'].includes(k))
   && typeof v.s === 'string' && v.s.length === 22 && B64U.test(v.s)
@@ -65,6 +75,9 @@ const validStamp = (v) => !!v && typeof v === 'object' && Object.keys(v).length 
   && Number.isSafeInteger(v.ms) && v.ms >= 0 && Number.isSafeInteger(v.c) && v.c >= 0;
 const validValue = (key, v) => {
   if (key === CHANNEL) return typeof v === 'string' && v.length === 22 && B64U.test(v);
+  if (key === RENDEZVOUS) return typeof v === 'string' && v.length === 43 && B64U.test(v);
+  if (key === CHAIN) return isList(v, MAX_STATEMENTS, statementText) && v.length > 0;
+  if (JOINED.test(key)) return isAlias(v) && v.length > 0;
   if (DEVICE.test(key)) return v === null || isAlias(v);
   if (ROOM.test(key)) return validRoom(v);
   if (READ.test(key)) return validStamp(v);
@@ -72,7 +85,8 @@ const validValue = (key, v) => {
   return !!CHECKS[key]?.(v);
 };
 const known = (key) => SHARED.includes(key) || DEVICE.test(key) || ROOM.test(key)
-  || READ.test(key) || PREF.test(key) || key === CHANNEL;
+  || READ.test(key) || PREF.test(key) || JOINED.test(key)
+  || [CHANNEL, RENDEZVOUS, CHAIN].includes(key);
 const validItem = (key, i) => !!i && typeof i === 'object' && validValue(key, i.v)
   && Number.isSafeInteger(i.ms) && i.ms >= 0 && i.ms <= Date.now() + MAX_FUTURE_MS
   && Number.isSafeInteger(i.c) && i.c >= 0
@@ -144,6 +158,9 @@ export class DeviceSync extends Emitter {
   /** The value held for `key` (undefined if none), without copying everything. */
   value(key) { return this.#items[key]?.v; }
 
+  /** Is there an item for `key` (a value, or null: withdrawn)? */
+  has(key) { return key in this.#items; }
+
   /** Our own changes: `patch` maps keys to new values. Returns the items that changed (to
    *  send on). Throws if a value is not acceptable, unless `lenient`: then that value is
    *  left out (for bulk updates, where one odd room must not stop the rest). */
@@ -157,6 +174,8 @@ export class DeviceSync extends Emitter {
       const now = SHARED.includes(key) ? this.settings[key] : this.#items[key]?.v;
       if (same(now, v)) continue; // nothing changes
       if (READ.test(key) && now && compareStamps(v, now) <= 0) continue; // only moves forward
+      if (key === CHAIN && now && v.length <= now.length) continue; // so does the proof
+      if (JOINED.test(key) && now !== undefined) continue; // written once
       const { ms, c } = this.#hlc.tick();
       changed[key] = { v, ms, c, by: this.deviceId };
     }
@@ -190,7 +209,8 @@ export class DeviceSync extends Emitter {
     for (const [key, item] of Object.entries(incoming)) {
       const mine = this.#items[key];
       const wins = READ.test(key) ? !mine || compareStamps(item.v, mine.v) > 0
-        : !mine || newer(item, mine) > 0;
+        : key === CHAIN ? !mine || item.v.length > mine.v.length // the longer proof
+          : !mine || (JOINED.test(key) ? false : newer(item, mine) > 0);
       if (wins) accepted[key] = item;
       this.#hlc.observe(item);
     }

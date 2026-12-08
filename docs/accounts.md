@@ -144,4 +144,45 @@ Only the latest generation joins: a later statement replaced the earlier key and
 names only devices that existed, so a device certified by an older generation would be retired at
 once. The device also keeps the rendezvous secret that the pair makes (in the `delegate` record;
 Protect keeps it too), the channel on which a new device and the devices that are online will
-meet. Rooms and settings come from such a device afterwards (not built yet).
+meet (see the next section). Until a device answers there, the device has nothing to show:
+`AppModel.awaitingGrant` (the `awaiting` field of its `delegate` record) and `joinStatus`.
+
+## Join (the network half): the rendezvous channel
+
+`src/crypto/rendezvous.js` (the messages, pure functions), `src/chat/rendezvous.js` (the broker
+side), `AppModel` (`#syncRendezvous`). The rendezvous secret names a broker channel (no room, no
+links: like the owner lobby it carries two messages and nothing else). Every device of a protected
+account listens on it (`RendezvousDesk`); a device that joined and has nothing yet calls on it
+(`RendezvousSeek`, now, after 1.5 s, 4 s and then every 20 s, so an answering device may come online
+hours later).
+
+- **hello** (new device, to all): its certificate, the statements it holds, a one-time key for the
+  answer, signed with its device key. `readHello` checks the signature, the certificate against the
+  chain it carries, and that it is not older than 10 minutes.
+- **decide** (answering device): both chains must be of one branch; the answering device must not be
+  retired under the later one; a new device that the later chain retires gets `stale` (a statement
+  made after the sheet it typed replaced it; a statement keeps only devices that existed before it),
+  else `grant`. A flood of hellos is cut by a budget (30 a minute) before any signature is checked.
+- **answer** (one device, to the new one only): sealed to the one-time key, signed by the answering
+  device, whose certificate the new device checks against the chain inside the answer, which must
+  extend the one it typed. It carries the working secret (`grant`) or none (`stale`: the new device
+  is told, `joinStatus` is `replaced`, and it leaves and joins again with the new sheet). The
+  working secret is made on the spot if the account has none yet (a lone protected device).
+
+After a grant the new device holds the working secret (`c:devices`), opens the working channel and
+gets the rooms, settings and aliases there, as any linked device does (`Room.publishChain` in that
+channel too, so the others can tell its certificate of generation >= 1 belongs to the account).
+Several devices may answer; the first answer counts, the others change nothing (`j:` is written
+once).
+
+**Shared items** (`chat/device-sync.js`): `h:rv` (the rendezvous secret) and `h:chain` (the
+statements; a longer list replaces a shorter one, never the other way) are shared by every protected
+device, so that a device linked before Protect can answer too. `d:<device key>` names the new device
+(and a protected device names itself, since it has a key of its own); `j:<device key>` marks a
+joined device, once.
+
+**"A device joined your account"** (D14): the answering device and every other device show a bar
+(`ui/view.js`, `joinedBar`) until "That was me"; with one device it also offers "Remove this
+device".
+A device does not announce what joined before it did (the stamp of `j:` against its own certificate)
+nor itself. The notice is kept in `joined` and goes when the device is removed.

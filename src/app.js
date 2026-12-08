@@ -5,11 +5,12 @@
 import { Emitter } from './util/emitter.js';
 import { PROTOCOL } from './version.js';
 import { DeviceSeen, levelGate } from './chat/device-seen.js';
-import { REPLACE_LEVEL } from './crypto/chain.js';
+import { ChainCache, REPLACE_LEVEL, verifyChain } from './crypto/chain.js';
 import { JOIN_MARKER, checkJoin, commitJoin, prepareJoin } from './crypto/join.js';
 import { MARKER, commitProtect, prepareProtect, proofText } from './crypto/protect.js';
 import { makeSafetyCode } from './crypto/safety-code.js';
-import { fromB64u, toB64u } from './util/bytes.js';
+import { statementBytes } from './crypto/rendezvous.js';
+import { equalBytes, fromB64u, toB64u } from './util/bytes.js';
 import { saveSettings } from './config.js';
 import { newBoxKey } from './crypto/box.js';
 import {
@@ -17,8 +18,10 @@ import {
 } from './crypto/identity-recovery.js';
 import { makeLinkGrant, makeLinkRequest, readLinkGrant, readLinkRequest } from './chat/devices.js';
 import {
-  CHANNEL, DeviceSync, SHARED, deviceKey, prefKey, readKey, roomKey, suggestAlias, uniqueAlias,
+  CHAIN, CHANNEL, DeviceSync, RENDEZVOUS, SHARED, deviceKey, joinedKey, prefKey, readKey, roomKey,
+  suggestAlias, uniqueAlias,
 } from './chat/device-sync.js';
+import { RendezvousDesk, RendezvousSeek } from './chat/rendezvous.js';
 import { ALIAS_MAX, isAlias } from './chat/envelope.js';
 import { deriveRoomKeys, newRoomSecret } from './crypto/room-keys.js';
 import { decodeRecoveryCode } from './chat/recovery.js';
@@ -65,6 +68,12 @@ export class AppModel extends Emitter {
   #seenTimer = null;
   #seenSave = null;
   #ticks = 0;
+  #desk = null; // answers the calls of new devices (a device of a protected account)
+  #deskKey = '';
+  #seek = null; // calls for a device that answers (a device that joined and has nothing yet)
+  #joinState = null; // 'granted' | 'replaced' once a device answered us
+  #joined = new Map(); // device key -> { name, ms, seen }: joined with the safety code
+  #chainCache = new ChainCache();
   /** Rooms that could not be opened at start: [{ label, message }] (the others open as usual). */
   loadErrors = [];
 
@@ -87,7 +96,9 @@ export class AppModel extends Emitter {
   /** `progress(text)`: what is being opened now (for a page that is slow to start). */
   async load({ progress = () => {} } = {}) {
     this.#restored = new Map(Object.entries((await this.kv.get('restored')) ?? {}));
+    this.#joined = new Map(Object.entries((await this.kv.get('joined')) ?? {}));
     await this.sync.load();
+    if (this.identity.awaiting && this.sync.value(CHANNEL)) await this.#clearAwaiting();
     await this.#loadSeen();
     await this.#refreshPaired();
     if (this.#paired) await this.#nameOriginal();
@@ -103,7 +114,9 @@ export class AppModel extends Emitter {
     // what our other devices changed while this one was closed, then what only this one has
     await this.#applyRoomItems(this.sync.items, {});
     await this.#shareRooms();
+    await this.#shareAccountItems();
     await this.#syncChannel();
+    await this.#syncRendezvous();
     if (this.rooms.size) await this.#persist(); // writes back what an older version dropped
     this.#seenTimer ??= setInterval(() => this.#tickSeen(), 60_000);
     this.#seenTimer.unref?.();
@@ -135,6 +148,10 @@ export class AppModel extends Emitter {
   #brokersChanged(keys) {
     if (!keys.some((k) => k === 'brokers' || k === 'brokersEnabled')) return;
     for (const room of this.#allRooms()) room.refreshBrokers().catch(() => {});
+    this.#desk?.stop(); // the rendezvous channel too: begin again on the new brokers
+    this.#seek?.stop();
+    [this.#desk, this.#deskKey, this.#seek] = [null, '', null];
+    this.#syncRendezvous().catch((err) => console.error('rendezvous', err));
   }
 
   /** The page came back from the background, or the network did: reconnect now, compare
@@ -152,8 +169,9 @@ export class AppModel extends Emitter {
     const aliases = this.sync.aliases;
     const [root, own] = [this.#rootPub, this.#ownPub];
     const [online, now] = [this.#onlinePubs(), Date.now()];
-    // a protected account has no original device: its root key is gone from every device
-    const rows = this.isProtected ? []
+    // a protected account has no original device: its root key is gone from every device (a
+    // device linked before Protect knows once the proof reaches it)
+    const rows = this.isProtected || this.#knownStatements().length ? []
       : [{ pub: root, alias: aliases.get(root) ?? '', original: true, self: root === own }];
     for (const pub of new Set([...aliases.keys(), own, ...this.#restored.keys()])) {
       if (pub === root) continue;
@@ -234,6 +252,188 @@ export class AppModel extends Emitter {
     await commitJoin(this.kv);
     this.identity.erase();
     return { member: made.member, generation: made.generation, reload: true };
+  }
+
+  // ---- new devices of a protected account: the rendezvous channel (design 5.2) ---------------
+
+  /** Did this device join an account and not get the working secret yet? It has nothing to
+   *  show until a device of the account answers (`joinStatus`). */
+  get awaitingGrant() { return !!this.identity.awaiting && !this.sync.value(CHANNEL); }
+
+  /** Where a device that joined stands: null (not waiting), 'connecting' | 'waiting' | 'offline'
+   *  (calling, or no broker to call on), 'granted' (a device answered: the working secret came
+   *  and the rooms follow), 'replaced' (a later statement replaced the sheet it typed: it
+   *  cannot join, `leaveLink` and try again with the new sheet). Event 'join' on a change. */
+  get joinStatus() {
+    if (this.#joinState) return this.#joinState;
+    return this.awaitingGrant ? (this.#seek?.status ?? 'connecting') : null;
+  }
+
+  /** The statements of our account that we know (bytes): our own, or the proof our devices
+   *  share when that is longer and goes on from ours. */
+  #knownStatements() {
+    const own = this.identity.chain ?? [];
+    const shared = statementBytes(this.sync.value(CHAIN)) ?? [];
+    const goesOn = shared.length > own.length && own.every((st, i) => equalBytes(st, shared[i]));
+    return goesOn ? shared : own;
+  }
+
+  /** The chain of our account as it checks out (see verifyChain), or null if we know none. */
+  async #accountChain() {
+    const statements = this.#knownStatements();
+    if (!statements.length || !this.identity.cert) return null;
+    const checked = await verifyChain(
+      fromB64u(this.identity.cert.r), statements, { cache: this.#chainCache },
+    );
+    return checked.ok ? checked.chain : null;
+  }
+
+  /** The rendezvous secret (32 bytes): the one Protect or Join kept, or the shared one. */
+  #rendezvousSecret() {
+    if (this.identity.rendezvous) return this.identity.rendezvous;
+    const shared = this.sync.value(RENDEZVOUS);
+    return shared ? fromB64u(shared) : null;
+  }
+
+  /** A device of a protected account shares the proof and the rendezvous secret, so that every
+   *  device of the account (also one linked before Protect) can answer a new device. */
+  async #shareAccountItems() {
+    if (!this.#paired || !this.identity.chain?.length) return;
+    const patch = { [CHAIN]: this.identity.chain.map((st) => toB64u(st)) };
+    if (this.identity.rendezvous && !this.sync.value(RENDEZVOUS)) {
+      patch[RENDEZVOUS] = toB64u(this.identity.rendezvous);
+    }
+    // a protected device has a key of its own: the others list it by its name from now on
+    const own = deviceKey(this.#ownPub);
+    if (!this.sync.has(own)) patch[own] = this.identity.cert.n.slice(0, ALIAS_MAX);
+    this.#broadcastSync(await this.sync.set(patch, { lenient: true }));
+  }
+
+  /** Call on the rendezvous channel (a device that joined and waits) or listen on it (a device
+   *  of the account): what this device is decides, and a new secret moves the channel. */
+  async #syncRendezvous() {
+    const secret = this.identity.cert ? this.#rendezvousSecret() : null;
+    const seeking = !!secret && this.awaitingGrant && !this.#joinState;
+    if (!seeking && this.#seek) { this.#seek.stop(); this.#seek = null; }
+    const key = secret && !this.awaitingGrant ? toB64u(secret) : '';
+    if (key !== this.#deskKey) {
+      this.#desk?.stop();
+      [this.#desk, this.#deskKey] = [null, key];
+      if (key) {
+        const desk = new RendezvousDesk({
+          identity: this.identity, secret, settings: this.settings, WS: this.WS,
+          health: this.brokerHealth ?? null,
+          hooks: {
+            chain: () => this.#accountChain(),
+            refuses: (hello) => this.sync.value(deviceKey(toB64u(hello.pub))) === null, // removed
+            secret: () => this.#workingSecret(),
+            granted: (hello) => this.#granted(hello),
+          },
+        });
+        this.#desk = desk;
+        await desk.start();
+      }
+    }
+    if (seeking && !this.#seek) {
+      const seek = new RendezvousSeek({
+        identity: this.identity, secret, settings: this.settings, WS: this.WS,
+        health: this.brokerHealth ?? null,
+      });
+      seek.on('status', () => this.emit('join', this.joinStatus));
+      seek.on('answer', (answer) => {
+        this.#takeAnswer(answer).catch((err) => console.error('rendezvous answer', err));
+      });
+      this.#seek = seek;
+      await seek.start();
+    }
+  }
+
+  /** The working secret of our devices; made now if the account has none yet (a protected
+   *  device that never had another one). */
+  async #workingSecret() {
+    let secret = this.sync.value(CHANNEL);
+    if (!secret) {
+      secret = toB64u(newRoomSecret());
+      this.#broadcastSync(await this.sync.set({ [CHANNEL]: secret }));
+      await this.#syncChannel();
+    }
+    return fromB64u(secret);
+  }
+
+  /** A new device was given the working secret by us: name it, tell our devices (they say "a
+   *  device joined"), and share our rooms so that they reach it over the working channel. */
+  async #granted(hello) {
+    const pub = toB64u(hello.pub);
+    const rows = this.deviceRows();
+    const known = rows.find((r) => r.pub === pub); // it called again, or another device let it in
+    const taken = rows.filter((r) => r !== known).map((r) => r.alias || 'original');
+    const want = hello.cert.n.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, ALIAS_MAX);
+    const alias = known?.alias || uniqueAlias(want || 'device', taken);
+    this.#broadcastSync(await this.sync.set({ [deviceKey(pub)]: alias, [joinedKey(pub)]: alias }));
+    await this.#shareRooms();
+    await this.#noteJoined(pub, alias);
+    this.emit('devices');
+  }
+
+  /** A device of the account answered the call. */
+  async #takeAnswer(answer) {
+    if (this.#joinState) return;
+    if (answer.t === 'grant') {
+      const item = { v: toB64u(answer.secret), ms: Date.now(), c: 0, by: 'grant' };
+      await this.sync.merge({ [CHANNEL]: item });
+      await this.#clearAwaiting();
+      await this.#syncChannel();
+      await this.#shareAccountItems();
+    }
+    this.#joinState = answer.t === 'grant' ? 'granted' : 'replaced';
+    await this.#syncRendezvous();
+    this.emit('join', this.joinStatus);
+    this.emit('devices');
+  }
+
+  async #clearAwaiting() {
+    const record = await this.kv.get('delegate');
+    if (record?.awaiting) {
+      const next = { ...record };
+      delete next.awaiting;
+      await this.kv.put('delegate', next);
+    }
+    this.identity.awaiting = false;
+  }
+
+  // ---- "a device joined your account" (design D14) --------------------------------------------
+
+  async #noteJoined(pub, name) {
+    if (pub === this.#ownPub || this.#joined.has(pub)) return;
+    this.#joined.set(pub, { name, ms: Date.now(), seen: false });
+    await this.#saveJoined();
+    this.emit('joined');
+  }
+
+  #saveJoined() { return this.kv.put('joined', Object.fromEntries(this.#joined)); }
+
+  /** Devices that joined with the safety code and that nobody has acknowledged yet (and that
+   *  are still ours): [{ pub, name, ms }]. */
+  get joinedNotices() {
+    const ours = this.sync.aliases;
+    return [...this.#joined].filter(([pub, v]) => !v.seen && ours.has(pub))
+      .map(([pub, v]) => ({ pub, name: this.sync.alias(pub) || v.name, ms: v.ms }));
+  }
+
+  /** "That was me": stop showing the notices. The devices stay in the device list. */
+  async dismissJoined() {
+    for (const [pub, v] of this.#joined) this.#joined.set(pub, { ...v, seen: true });
+    await this.#saveJoined();
+    this.emit('joined');
+  }
+
+  /** A device of ours joined (the item arrived from another of our devices): news, unless it
+   *  joined before we did (then it is part of what we were given). */
+  async #noteJoinedItems(accepted) {
+    for (const [key, item] of Object.entries(accepted)) {
+      if (!key.startsWith('j:') || item.ms <= (this.identity.cert?.ms ?? 0)) continue;
+      await this.#noteJoined(key.slice(2), item.v);
+    }
   }
 
   /** Give a device an alias of the person's choice (any of our devices may rename any). A taken
@@ -477,6 +677,14 @@ export class AppModel extends Emitter {
     this.#wire(room);
     room.start();
     this.#deviceRoom = room;
+    await this.#publishProof(room);
+  }
+
+  /** A device of a protected account makes its chain known in the channel too, or the other
+   *  devices cannot tell that its certificate belongs to the account. */
+  async #publishProof(room) {
+    const statements = this.#knownStatements();
+    if (statements.length) await room.publishChain(statements).catch(() => {});
   }
 
   /** Stop everything (the page is going away; tests). */
@@ -484,6 +692,8 @@ export class AppModel extends Emitter {
     clearInterval(this.#seenTimer);
     this.#seenTimer = null;
     this.#flushSeen().catch(() => {});
+    this.#desk?.stop();
+    this.#seek?.stop();
     for (const room of this.#allRooms()) room.stop();
   }
 
@@ -509,6 +719,7 @@ export class AppModel extends Emitter {
   async #forgetDevice(pub) {
     for (const room of this.#allRooms()) room.dropDevice(pub);
     if (this.#restored.delete(pub)) await this.#saveRestored();
+    if (this.#joined.delete(pub)) { await this.#saveJoined(); this.emit('joined'); }
     await this.kv.put('linked', (await this.linkedDevices()).filter((x) => x.d !== pub));
     await this.#refreshPaired();
     this.emit('devices');
@@ -526,6 +737,9 @@ export class AppModel extends Emitter {
       if (key.startsWith('d:') && item.v === null) await this.#forgetDevice(key.slice(2));
     }
     if (CHANNEL in accepted) await this.#syncChannel();
+    if (CHAIN in accepted && this.#deviceRoom) await this.#publishProof(this.#deviceRoom);
+    if (CHAIN in accepted || RENDEZVOUS in accepted) await this.#syncRendezvous();
+    await this.#noteJoinedItems(accepted);
     this.#broadcastSync(accepted);
     this.#brokersChanged(Object.keys(accepted));
   }
@@ -730,6 +944,8 @@ export class AppModel extends Emitter {
   async forgetLinking() {
     if (this.#forgotten) return;
     this.#forgotten = true;
+    this.#desk?.stop();
+    this.#seek?.stop();
     await this.kv.delete('delegate');
     await this.kv.delete('sync');
     // A new key: the old one stays withdrawn in the rooms that saw the unlink, so with it this

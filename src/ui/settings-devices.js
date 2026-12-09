@@ -6,6 +6,7 @@ import { h } from './dom.js';
 import { t } from './i18n.js';
 import { JoinFlow, waitPanel } from './join-flow.js';
 import { printSheet } from './print-sheet.js';
+import { ReplaceFlow, policyNote } from './replace-flow.js';
 import { ProtectFlow, gateNotes, protectLevel } from './protect-flow.js';
 import { RecoverySection } from './settings-recovery.js';
 import { applyBar } from './settings-shell.js';
@@ -96,7 +97,22 @@ export class DevicesPage {
         }, t('protectPrint'))),
       h('section', {}, h('h3', {}, t('sheetTitle')), h('p', {}, t('sheetHelp')),
         h('button', { onclick: () => new JoinFlow(this.ui).check() }, t('sheetOpen'))),
+      model.awaitingGrant ? null : this.#replaceSection(),
       this.#separate(true));
+  }
+
+  /** Protected account: Replace the safety code. Off while this build is too old (devices to keep
+   *  that are old are for the dialog). */
+  #replaceSection() {
+    const { model } = this.ui;
+    const self = model.deviceRows().find((row) => row.self);
+    const gate = model.replaceGate({ keep: [self.pub], level: protectLevel(this.ui) });
+    const said = [policyNote(model), ...gateNotes(model, gate)].filter(Boolean);
+    return h('section', {}, h('h3', {}, t('replaceTitle')), h('p', {}, t('replaceIntro')),
+      ...said.map((text) => h('p', { class: 'warn' }, text)),
+      h('button', {
+        disabled: !gate.ok, onclick: () => new ReplaceFlow(this.ui).open(),
+      }, t('replaceStart')));
   }
 
   /** Not linked, not protected: join an account that a safety code protects. Only a device with

@@ -215,3 +215,36 @@ nor itself. The notice is kept in `joined` and goes when the device is removed.
    sheet you keep; `checkSheet` checks them against the chain this device holds and says "This
    sheet matches account a1b2c3 (generation 2)" or the same sentences as above. Nothing is
    stored, and the typed pair is emptied when the dialog closes.
+
+## Replace the safety code (S2c-4)
+
+`crypto/replace.js` (the statement; pure), `AppModel.replaceAccount`, `ui/replace-flow.js`.
+
+- **What it does.** One typing, on one device of the account (a device linked before Protect
+  works too): the current code and passphrase. The new statement `n+1` is signed with that
+  account key, names the account key of a new code, and lists in `keep` the devices that stay
+  valid: this device always (a device that retires itself in the statement it publishes could not
+  publish it), the others only if ticked (they start unticked). Every device kept must report
+  protocol level `REPLACE_LEVEL`, as for Protect. The pair that is typed must be the one of the
+  latest generation: `wrong_pair`, `old_sheet` or `ended` otherwise, and nothing changes.
+- **What is stored.** One write of the sync items `h:chain` (the old statements and the new one)
+  and `h:rv` (the rendezvous secret of the new pair), with `d:<key> = null` for each device left
+  out. The other devices of the account get all of it by the sync; no one types anything. The
+  statement goes into every room (`Room.publishChain`) and into the device channel. The stamp
+  is above everything seen in the rooms, so what a retired device wrote before it still counts.
+- **The new channel.** `#rendezvousSecret` prefers the shared `h:rv`, so every device moves to the
+  rendezvous channel of the new pair; a new device with the new sheet meets them there. A device
+  with the old sheet calls on the old channel, where nobody answers any more (the waiting screen
+  says to check that the sheet is the newest).
+- **Devices left out** hear `d:<own key> = null` and start over as a device of their own (as
+  after Remove); a device that never meets another one still has its certificate refused by the
+  rooms, which hold the statement.
+- **The policy (D20)**, in the creating client only: `replacePolicy(made)`. Warnings from the 2nd
+  replacement (3 recommended), stronger from the 4th, and \"beyond the maximum\" (5) from the 6th;
+  from the 4th a bar stays on every device (`ui/view.js`, `replacedBar`). The refusal and the
+  fresh backup wait for Move (`MOVE_SHIPPED`): until then the policy only speaks.
+- **The screens.** A \"Replace the safety code\" section on the page of a protected account, with
+  the policy sentence and the gate; the dialog (the current pair, the new passphrase typed twice
+  with the meter or none after a warning, the devices to keep, the notes) and the new sheet
+  (`ProtectFlow.sheet`, no restart, with a paragraph to destroy the old sheet). The typed pair is
+  emptied when the dialog closes.

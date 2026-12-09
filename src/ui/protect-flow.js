@@ -76,7 +76,7 @@ export class ProtectFlow {
       go.disabled = true;
       try {
         const result = await model.protectAccount({ passphrase, keep: kept(), level });
-        return this.#sheet(result, passphrase !== null);
+        return this.sheet(result, passphrase !== null);
       } catch (err) {
         this.ui.notify(t('protectFailed', { why: err.message }));
         return refresh();
@@ -101,8 +101,9 @@ export class ProtectFlow {
   }
 
   /** Step 2: the safety sheet. It is the only time the code is shown, so leaving asks first, and
-   *  the device restarts when it closes (the key it held is gone). */
-  #sheet({ code, proof, member }, passphrase) {
+   *  the device restarts when it closes after Protect (the key it held is gone; `restart`: false
+   *  for Replace, which keeps this device's key). `note`: one more paragraph for the top. */
+  sheet({ code, proof, member }, passphrase, { restart = true, note = null } = {}) {
     const { kit } = this.ui;
     const saved = h('input', { type: 'checkbox' });
     const footer = kit.footer({
@@ -113,6 +114,7 @@ export class ProtectFlow {
     const joined = proof.join('\n');
     kit.open(t('protectSheetTitle'),
       h('p', { class: 'warn' }, t('protectSheetWarn')),
+      note ? h('p', { class: 'warn' }, note) : null,
       h('h3', {}, t('protectCode')),
       h('code', { class: 'safety-code' }, code),
       kit.copyField(code),
@@ -127,10 +129,11 @@ export class ProtectFlow {
       h('label', { class: 'check' }, saved, ' ', t('protectSaved')),
       footer);
     kit.guard = () => saved.checked || confirm(t('protectLeaveSheet'));
-    const restart = () => {
-      kit.dialog.removeEventListener('close', restart);
+    if (!restart) return;
+    const reload = () => {
+      kit.dialog.removeEventListener('close', reload);
       location.reload();
     };
-    kit.dialog.addEventListener('close', restart);
+    kit.dialog.addEventListener('close', reload);
   }
 }

@@ -5,9 +5,10 @@
 import { Emitter } from './util/emitter.js';
 import { PROTOCOL } from './version.js';
 import { DeviceSeen, levelGate } from './chat/device-seen.js';
-import { ChainCache, REPLACE_LEVEL, verifyChain } from './crypto/chain.js';
+import { ChainCache, MAX_KEEP, REPLACE_LEVEL, verifyChain } from './crypto/chain.js';
 import { JOIN_MARKER, checkJoin, commitJoin, prepareJoin } from './crypto/join.js';
 import { MARKER, commitProtect, prepareProtect, proofText } from './crypto/protect.js';
+import { prepareReplace, replacePolicy } from './crypto/replace.js';
 import { makeSafetyCode } from './crypto/safety-code.js';
 import { statementBytes } from './crypto/rendezvous.js';
 import { equalBytes, fromB64u, toB64u } from './util/bytes.js';
@@ -203,7 +204,10 @@ export class AppModel extends Emitter {
   get isProtected() { return this.identity.cert?.g !== undefined; }
 
   /** The proof of this account: the statements of its chain, as text (empty: not protected). */
-  get accountProof() { return proofText(this.identity.chain ?? []); }
+  get accountProof() { return proofText(this.#knownStatements()); }
+
+  /** How many times the safety code was replaced (the statements after the first). */
+  get replacementsMade() { return Math.max(0, this.#knownStatements().length - 1); }
 
   /** Protect the account (design 5.1) on its original device: make a safety code, sign statement
    *  1 with the device's own key, give the device a key of its own and erase the root key. The
@@ -263,6 +267,60 @@ export class AppModel extends Emitter {
     return { member: made.member, generation: made.generation, reload: true };
   }
 
+  /** Replace the safety code (design 5.4) from any device of a protected account. `code` and
+   *  `passphrase` (null: none): the current pair, typed once; `newPassphrase`: the passphrase of
+   *  the new code (null: none); `keep`: keys of the other devices that stay valid (this device
+   *  always does); the rest are retired by the new statement and told to start over. Every
+   *  device kept must report protocol level REPLACE_LEVEL (`level`, for tests). Nothing is
+   *  asked for beyond that: the policy of D20 is said by the screen (`replacePolicy`). Resolves
+   *  to { code, proof, member, generation }; the code is shown once and kept nowhere. The
+   *  statement and the new rendezvous secret are stored in one write (`h:chain`, `h:rv`), so
+   *  the other devices get both, and new devices meet on the new channel from now on. */
+  async replaceAccount({
+    code, passphrase, newPassphrase, keep = [], level = REPLACE_LEVEL,
+  }) {
+    const chain = this.identity.cert && !this.awaitingGrant ? await this.#accountChain() : null;
+    if (!chain) throw new Error('Only a device of a protected account can replace the code');
+    const others = this.deviceRows().filter((r) => !r.self && !r.original).map((r) => r.pub);
+    if (!keep.every((pub) => others.includes(pub))) {
+      throw new Error('Not a device of this account');
+    }
+    const kept = [...new Set([...keep, this.#ownPub])];
+    if (kept.length > MAX_KEEP) throw new Error(`At most ${MAX_KEEP} devices can stay valid`);
+    const gate = this.replaceGate({ keep: kept, level });
+    if (!gate.ok) throw Object.assign(new Error('Some devices must be updated first'), { gate });
+    if (replacePolicy(this.replacementsMade).blocked) throw new Error('Move to a new account');
+    // above every stamp seen so far: what retired devices wrote before it still counts
+    const ms = Math.max(
+      Date.now(), chain.statements.at(-1).ms + 1, ...[...this.rooms.values()].map((r) => r.hlc.ms),
+    ) + 1;
+    const fresh = await makeSafetyCode();
+    const made = await prepareReplace({
+      chain, current: { code, passphrase }, next: { code: fresh, passphrase: newPassphrase },
+      keep: kept.map((pub) => fromB64u(pub)), ms,
+    });
+    const statements = [...this.#knownStatements(), made.statement];
+    const gone = others.filter((pub) => !kept.includes(pub));
+    const patch = { [CHAIN]: proofText(statements), [RENDEZVOUS]: toB64u(made.rv) };
+    for (const pub of gone) patch[deviceKey(pub)] = null;
+    // one write: the proof and the channel go together
+    this.#broadcastSync(await this.sync.set(patch));
+    await new Promise((resolve) => setTimeout(resolve, 200)); // the retired hear it first
+    for (const pub of gone) {
+      this.#deviceRoom?.dropDevice(pub);
+      await this.#forgetDevice(pub);
+    }
+    for (const room of this.rooms.values()) await room.publishChain(statements).catch(() => {});
+    if (this.#deviceRoom) await this.#publishProof(this.#deviceRoom);
+    await this.#syncChannel();
+    await this.#syncRendezvous();
+    this.emit('chain');
+    return {
+      code: fresh.text, proof: proofText(statements), member: made.member,
+      generation: made.generation,
+    };
+  }
+
   // ---- new devices of a protected account: the rendezvous channel (design 5.2) ---------------
 
   /** Did this device join an account and not get the working secret yet? It has nothing to
@@ -299,9 +357,9 @@ export class AppModel extends Emitter {
 
   /** The rendezvous secret (32 bytes): the one Protect or Join kept, or the shared one. */
   #rendezvousSecret() {
-    if (this.identity.rendezvous) return this.identity.rendezvous;
+    // the shared one first: a Replace on any device of the account makes a new one
     const shared = this.sync.value(RENDEZVOUS);
-    return shared ? fromB64u(shared) : null;
+    return shared ? fromB64u(shared) : this.identity.rendezvous ?? null;
   }
 
   /** A device of a protected account shares the proof and the rendezvous secret, so that every
@@ -309,7 +367,9 @@ export class AppModel extends Emitter {
   async #shareAccountItems() {
     if (!this.#paired || !this.identity.chain?.length) return;
     const patch = { [CHAIN]: this.identity.chain.map((st) => toB64u(st)) };
-    if (this.identity.rendezvous && !this.sync.value(RENDEZVOUS)) {
+    const shared = statementBytes(this.sync.value(CHAIN))?.length ?? 0;
+    const newer = !this.sync.value(RENDEZVOUS) || this.identity.chain.length > shared;
+    if (this.identity.rendezvous && newer) { // ours is the newer, or none is shared
       patch[RENDEZVOUS] = toB64u(this.identity.rendezvous);
     }
     // a protected device has a key of its own: the others list it by its name from now on
@@ -746,6 +806,7 @@ export class AppModel extends Emitter {
       if (key.startsWith('d:') && item.v === null) await this.#forgetDevice(key.slice(2));
     }
     if (CHANNEL in accepted) await this.#syncChannel();
+    if (CHAIN in accepted) this.emit('chain');
     if (CHAIN in accepted && this.#deviceRoom) await this.#publishProof(this.#deviceRoom);
     if (CHAIN in accepted || RENDEZVOUS in accepted) await this.#syncRendezvous();
     await this.#noteJoinedItems(accepted);
@@ -1106,7 +1167,7 @@ export class AppModel extends Emitter {
     this.rooms.set(room.id, room);
     // a protected account's rooms all hold its chain (and a room joined later gets it too)
     if (this.identity.chain?.length) {
-      await room.publishChain(this.identity.chain).catch((err) => console.error('chain', err));
+      await room.publishChain(this.#knownStatements()).catch((err) => console.error('chain', err));
     }
     return room;
   }

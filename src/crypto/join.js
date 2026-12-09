@@ -73,6 +73,22 @@ async function judge(chain, accountPub) {
   return { member: await peerIdOf(chain.r), generation: at };
 }
 
+/** The account key of the latest generation, for a device that holds the chain and the typed
+ *  pair (Replace signs with it): `chain` is a verified chain, `code` as text or already read,
+ *  `passphrase` null for none. Resolves to { account, member, generation }, where `account` has
+ *  `key` (an Identity that signs) and `erase()`; the caller erases it. Throws JoinError as
+ *  `checkJoin` does. */
+export async function openAccount({ chain, code, passphrase }) {
+  const account = await deriveAccount(await readCode(code), passphrase);
+  try {
+    const found = await judge(chain, account.key.pub);
+    return { account, ...found };
+  } catch (err) {
+    account.erase();
+    throw err;
+  }
+}
+
 /** Make everything Join needs, store nothing: a device key and its certificate of the generation
  *  the pair speaks for. `alias`: the device's name. Resolves to { marker, member, generation };
  *  `marker` is the record to write (it holds the rendezvous secret that the pair makes, which

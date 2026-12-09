@@ -11,6 +11,8 @@ export function noticeLine(room, env, t) {
     },
     revoke: () => t('sysRemoved', { name: plain(room.nameOf(body.id)), by: plain(env.name) }),
     transfer: () => t('sysOwner', { name: plain(room.nameOf(body.to)) }),
+    rekey: () => t('sysRekey', { name: plain(env.name) }),
+    'rekey-request': () => t('sysRekeyAsk', { name: plain(env.name) }),
     recover: () => t('sysRecovered', { name: plain(env.name) }),
     policy: () => t('sysRules', { name: plain(env.name) }),
   };

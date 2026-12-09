@@ -20,8 +20,8 @@ from any device. See devices.md, "Identity recovery".
 ## Owner and membership
 
 A room made now has an owner (its creator) who admits everyone. Members are a chain of
-owner-signed envelopes (`admit`, `revoke`, `transfer`, each naming the previous one in `prev`, so
-clocks do not matter and a removed owner cannot backdate).
+owner-signed envelopes (`admit`, `revoke`, `transfer`, `rekey`, each naming the previous one in
+`prev`, so clocks do not matter and a removed owner cannot backdate).
 
 A link carries only a *lobby* secret (derived one-way from the room secret, bound to the owner's
 id): it reaches the owner, it cannot read the room. The joiner sends a signed greeting plus a
@@ -85,12 +85,21 @@ A member who is offline meanwhile gets it the next time it links to any member (
 pairing code); until then it cannot use the brokers. A removed member keeps the old channel and
 learns nothing new from it.
 
+The owner can also change the keys with nobody removed (`rekey`: the same rotation, an epoch
+number and the commitment to the new secret in an owner-signed envelope, no one added or
+removed), for instance when a device of a member was lost. A member whose device was unlinked
+asks for it with a plain `rekey-request` (an ordinary signed notice that changes nothing by
+itself; the owner sees it with a button, and the request is closed by the next key change); in a
+room that someone else owns that is all a member can do. An older version drops the `rekey`
+envelope as unknown and stops following the chain, so it cannot take the new keys until it is
+updated.
+
 **Recovery.** The owner gets a recovery code (`knot-rk1-...`: room secret, creator id, a recovery
 key seed and the current rotation), shown once and never stored. Its public key is registered in
 the chain. On a new device, pasting the code reopens the room; as soon as a member shows the
 chain, the device signs a `recover` with that key and becomes owner, the lost identity is removed
-and the keys rotate. Removing a member, a transfer or a recovery makes older codes stop working,
-and the app makes a fresh one. The code is as sensitive as a password: whoever holds it can take
+and the keys rotate. Removing a member, a `rekey`, a transfer or a recovery makes older codes stop
+working, and the app makes a fresh one. The code is as sensitive as a password: whoever holds it can take
 the room over.
 
 **Remaining gap.** A removed member who copied the room secret can still read what members say on

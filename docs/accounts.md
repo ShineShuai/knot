@@ -284,3 +284,23 @@ and `w:`. Design D10 and section 6.
 - **What is not covered.** A device that leaves by itself (`leaveLink`) does not cause one; a
   recovery code carries the channel of the day it was made; a device that missed the change and
   shares no room with the others finds nobody on the old channel and has to join again.
+
+## Change the keys of the rooms (S3)
+
+`chat/roster.js` (`rekey`), `chat/envelope.js` (`rekeyBody`, `REKEY_REQUEST`), `OwnerDesk.rekey`,
+`Room.rekey`, `requestRekey` and `rekeyRequests`, `AppModel.unlinkDevice(pub, { keys })`,
+`rekeyOwnedRooms`, `askRekeys`, `ui/remove-device.js`. Design D16, D17 and section 7.
+
+- **The envelope.** `rekey { epoch: { n, commit }, prev }`, owner-signed, in the roster chain: the
+  same epoch rule as after a `revoke` (the number counts up by one, from either kind), no member
+  added or removed, the recovery code stale. The owner hands the new secret to the members over
+  their links as after a removal. Old versions do not know the kind (see security.md).
+- **The request.** `rekey-request` is not an admin kind: any member's device may send one (body
+  `{}`), it changes nothing by itself, and the room shows it as a quiet line with a button for the
+  owner ("Change the keys now"). It counts as open until the next `rekey` or `revoke` that
+  announces an epoch; a member shows as one request however often they ask.
+- **In Remove.** Unlinking a device opens a dialog (`ui/remove-device.js`) that says what the
+  device keeps: the room keys it already has, so it can read new messages in a room until that
+  room's keys change. A box, on by default, changes the keys of the rooms we own now and asks the
+  owners of the others: one request, at most once a day per room (`rekeyAsked` in the store). The
+  working secret is rotated first (S2c-5), then the room keys.

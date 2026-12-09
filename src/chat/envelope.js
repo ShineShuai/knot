@@ -80,10 +80,13 @@ export const isEmoji = (s) => typeof s === 'string' && s.length <= 16 && EMOJI.t
 /** Owner-signed membership changes, forming a chain through `prev` (see roster.js). They
  *  are never trimmed from the log: membership must outlive the chat history. */
 export const ADMIN_KINDS = Object.freeze(
-  ['admit', 'revoke', 'transfer', 'recovery', 'recover'],
+  ['admit', 'revoke', 'transfer', 'recovery', 'recover', 'rekey'],
 );
-/** What the conversation shows as a quiet line: membership changes and new room rules. */
-export const NOTICE_KINDS = Object.freeze([...ADMIN_KINDS, POLICY]);
+/** A member's plain request that the owner change the room's keys (a device of theirs was
+ *  removed). Not an admin kind: it changes nothing by itself, the owner answers it. */
+export const REKEY_REQUEST = 'rekey-request';
+/** What the conversation shows as a quiet line: membership changes, new room rules and asks. */
+export const NOTICE_KINDS = Object.freeze([...ADMIN_KINDS, POLICY, REKEY_REQUEST]);
 /** `role` ('mod' | 'member'): the owner's admit of a member also sets their role (see roster.js);
  *  an app that does not know roles reads it as the member being let in once more. */
 export const admitBody = ({ id, name, role }, prev) => (
@@ -94,6 +97,10 @@ export const revokeBody = ({ id, epoch }, prev) => (
   epoch ? { id, epoch: { n: epoch.n, commit: epoch.commit }, prev } : { id, prev }
 );
 export const transferBody = ({ to }, prev) => ({ to, prev });
+/** The owner changes the channel keys without removing anyone: `epoch` as in `revokeBody`. */
+export const rekeyBody = ({ epoch }, prev) => (
+  { epoch: { n: epoch.n, commit: epoch.commit }, prev }
+);
 /** Registers the public key of the owner's recovery code. */
 export const recoveryBody = ({ key }, prev) => ({ key, prev });
 /** Signed by the recovery key: `to` becomes the owner, the old owner is removed. */
@@ -203,6 +210,9 @@ function wellFormed(e, roomId, { maxText, maxFileBytes, now }) {
       && isEmoji(b.emoji) && typeof b.on === 'boolean';
   }
   if (e.kind === POLICY) return validPolicyBody(e.body);
+  if (e.kind === REKEY_REQUEST) {
+    return !!e.body && typeof e.body === 'object' && Object.keys(e.body).length === 0;
+  }
   if (ADMIN_KINDS.includes(e.kind)) {
     const b = e.body;
     const prev = typeof b?.prev === 'string' && (b.prev === '' || isMessageId(b.prev));
@@ -217,6 +227,7 @@ function wellFormed(e, roomId, { maxText, maxFileBytes, now }) {
     if (e.kind === 'revoke') return peer(b.id) && (b.epoch === undefined || epoch(b.epoch));
     if (e.kind === 'recovery') return isB64u(b.key, 43);
     if (e.kind === 'recover') return peer(b.to) && epoch(b.epoch);
+    if (e.kind === 'rekey') return epoch(b.epoch);
     return peer(b.to);
   }
   if (e.kind === 'file') {

@@ -15,6 +15,7 @@ import { buildInfo, versionLabel } from '../build.js';
 import { dragHasFiles } from './attach.js';
 import { BackupBar } from './backup-bar.js';
 import { JoinFlow, waitPanel } from './join-flow.js';
+import { RemoveFlow } from './remove-device.js';
 import { ProtectBar } from './protect-bar.js';
 import { CallPanel } from './call-view.js';
 import { Composer } from './composer.js';
@@ -242,11 +243,9 @@ class Ui {
       h('span', {}, t('joinedBar', { names })),
       h('button', { onclick: () => this.settingsDialogs.devices() }, t('joinedBarOpen')),
       h('button', { class: 'ghost', onclick: () => model.dismissJoined() }, t('joinedBarOk')),
-      ...(notices.length === 1 ? [h('button', { class: 'ghost', onclick: async () => {
-        if (confirm(t('devicesUnlinkConfirm', { name: notices[0].name }))) {
-          await model.unlinkDevice(notices[0].pub);
-        }
-      } }, t('joinedBarRemove'))] : []),
+      ...(notices.length === 1 ? [h('button', {
+        class: 'ghost', onclick: () => new RemoveFlow(this).open(notices[0]),
+      }, t('joinedBarRemove'))] : []),
     );
   }
 

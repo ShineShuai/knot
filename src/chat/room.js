@@ -37,8 +37,9 @@ import { FileTransfer } from '../files/transfer.js';
 import { PreviewCache } from '../files/preview-cache.js';
 import { AccountChains } from './account-chains.js';
 import {
-  ADMIN_KINDS, REPLACE, authorIdOf, authorOfId, createEnvelope, delBody, editBody, isAlias, isEmoji,
-  quoteOf, reactBody, replaceBody, replyBody, statementOf, unlinkBody, verifyEnvelope,
+  ADMIN_KINDS, REKEY_REQUEST, REPLACE, authorIdOf, authorOfId, createEnvelope, delBody, editBody,
+  isAlias, isEmoji, quoteOf, reactBody, replaceBody, replyBody, statementOf, unlinkBody,
+  verifyEnvelope,
 } from './envelope.js';
 import { MessageLog, byStamp } from './log.js';
 import { MessageStore } from './message-store.js';
@@ -421,6 +422,26 @@ export class Room extends Emitter {
   makeModerator(id) { return this.#desk.setRole(id, 'mod'); }
   removeModerator(id) { return this.#desk.setRole(id, 'member'); }
   removeMember(id) { return this.#desk.removeMember(id); }
+
+  /** Owner: change this room's keys now, with no one removed (see OwnerDesk.rekey). */
+  rekey() { return this.#desk.rekey(); }
+
+  /** Any member: ask the owner to change the room's keys (a device of ours was removed). A plain
+   *  notice; the owner decides. */
+  requestRekey() { return this.#publish(REKEY_REQUEST, {}); }
+
+  /** The requests that are still open, for the owner to see: the latest of each member who asked
+   *  after the keys last changed. [{ id, name, ms, env }]. */
+  get rekeyRequests() {
+    if (!this.roster) return [];
+    const since = this.roster.chain.findLast((env) => env.body.epoch)?.ms ?? 0;
+    const latest = new Map();
+    for (const env of this.log.where((e) => e.kind === REKEY_REQUEST && e.ms > since)) {
+      const id = authorIdOf(env);
+      if (this.roster.members.has(id) && !(latest.get(id)?.ms >= env.ms)) latest.set(id, env);
+    }
+    return [...latest].map(([id, env]) => ({ id, name: env.name, ms: env.ms, env }));
+  }
   newRecoveryCode() { return this.#desk.newRecoveryCode(); }
   beginRecovery(seed) { return this.#desk.beginRecovery(seed); }
   get recovering() { return this.#desk.recovering; }

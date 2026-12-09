@@ -6,7 +6,8 @@
 //   transfer { to, prev }         the owner hands the room to member `to`
 //   recovery { key, prev }        the owner registers the public key of a recovery code
 //   recover  { to, epoch, prev }  signed by that key: `to` becomes owner, the old one is out
-// A revoke may carry `epoch` { n, commit }: from then on the room's broker channel uses
+//   rekey    { epoch, prev }      the owner changes the channel keys, no one is removed
+// A revoke or a rekey may carry `epoch` { n, commit }: from then on the room's broker channel uses
 // new keys (see Room), and `commit` is the hash of the secret only members are given.
 // `prev` is the id of the previous link ('' for the first), so the order does not depend on
 // anyone's clock: a removed owner cannot backdate, and a second envelope with an old
@@ -143,6 +144,7 @@ export class Roster {
         && body.id !== this.owner && !this.revoked.has(body.id);
     }
     if (env.kind === 'revoke') return body.id !== this.owner && (!body.epoch || next(body.epoch));
+    if (env.kind === 'rekey') return next(body.epoch);
     if (env.kind === 'transfer') return this.members.has(body.to);
     if (env.kind === 'admit' && body.role !== undefined) { // the owner sets a role
       return body.id !== this.owner && (body.role === 'mod' || this.mods.has(body.id));
@@ -163,6 +165,8 @@ export class Roster {
       this.mods.delete(body.id);
       this.revoked.add(body.id);
       if (body.epoch) { this.epoch = body.epoch; this.recoveryKey = null; } // old codes are stale
+    } else if (env.kind === 'rekey') { // new keys, the same members
+      [this.epoch, this.recoveryKey] = [body.epoch, null]; // codes made before are stale
     } else if (env.kind === 'recovery') {
       this.recoveryKey = body.key;
     } else if (env.kind === 'recover') { // the old owner is gone (lost, or compromised)

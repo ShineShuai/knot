@@ -1004,7 +1004,7 @@ export class AppModel extends Emitter {
   }
 
   /** Withdraw a linked device (not the original device, not this one) in every room. */
-  async unlinkDevice(devicePub) {
+  async unlinkDevice(devicePub, { keys = false } = {}) {
     const row = this.deviceRows().find((r) => r.pub === devicePub);
     if (!row || row.original || row.self) throw new Error('That device cannot be unlinked here');
     // Tell everyone, the device itself first among them if it is around: it goes back to being
@@ -1016,6 +1016,49 @@ export class AppModel extends Emitter {
     await this.#forgetDevice(devicePub);
     await this.#syncChannel();
     await this.#queueRotation(this.deviceRows().filter((r) => !r.self).map((r) => r.pub));
+    // then the room keys (the working secret first, design D10 before D16)
+    if (!keys) return { rekeyed: 0, asked: 0 };
+    return { rekeyed: await this.rekeyOwnedRooms(), asked: await this.askRekeys() };
+  }
+
+  /** Change the keys of every room we own, with nobody removed (the same rotation as after a
+   *  removal). Resolves to how many rooms. A room that cannot do it is skipped. */
+  async rekeyOwnedRooms() {
+    let done = 0;
+    for (const room of this.rooms.values()) {
+      if (!room.isOwner) continue;
+      try {
+        await room.rekey();
+        done++;
+      } catch (err) { console.error('rekey', err); }
+    }
+    return done;
+  }
+
+  /** In rooms that others own, ask the owner to change the keys: one plain notice, at most one
+   *  a day per room (a removed device of ours can read what those rooms say next). Resolves to
+   *  how many rooms were asked. */
+  async askRekeys() {
+    const [asked, day] = [(await this.kv.get('rekeyAsked')) ?? {}, 24 * 60 * 60 * 1000];
+    let done = 0;
+    for (const room of this.rooms.values()) {
+      if (!room.roster || room.isOwner || room.removed) continue;
+      if (Date.now() - (asked[room.id] ?? 0) < day) continue;
+      try {
+        await room.requestRekey();
+        asked[room.id] = Date.now();
+        done++;
+      } catch (err) { console.error('rekey request', err); }
+    }
+    await this.kv.put('rekeyAsked', asked);
+    return done;
+  }
+
+  /** How many rooms Remove can change the keys of or ask about: { owned, others }. */
+  get rekeyReach() {
+    const rooms = [...this.rooms.values()].filter((r) => r.roster && !r.removed);
+    const owned = rooms.filter((r) => r.isOwner).length;
+    return { owned, others: rooms.length - owned };
   }
 
   // ---- identity recovery (see crypto/identity-recovery.js) ---------------------------------

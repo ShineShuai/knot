@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { newBoxKey, openBox, sealBox } from '../src/crypto/box.js';
 import { Roster } from '../src/chat/roster.js';
 import {
-  admitBody, createEnvelope, revokeBody, transferBody, verifyEnvelope,
+  REKEY_REQUEST, admitBody, createEnvelope, rekeyBody, revokeBody, transferBody, verifyEnvelope,
 } from '../src/chat/envelope.js';
 import {
   lobbyKeys, lobbySecretOf, makeDeny, makeGrant, makeRequest, readDecision, readRequest,
@@ -269,4 +269,61 @@ test('roster: removal rotates the keys; a transfer drops the old recovery code',
   roster.apply(await sign(owner, 'recovery', recoveryBody({ key: toB64u(key.pub) }, roster.head)));
   roster.apply(await sign(owner, 'transfer', transferBody({ to: bob.id }, roster.head)));
   assert.equal(roster.recoveryKey, null);
+});
+
+// ---- rekey: new keys, the same members -------------------------------------------------------
+
+const epoch = (n) => ({ n, commit: 'c'.repeat(43) });
+
+test('roster: the owner changes the keys with no one removed, one number at a time', async () => {
+  const { owner, ann, eve, roster, sign } = await cast();
+  roster.apply(await sign(owner, 'admit', admitBody({ id: ann.id, name: 'Ann' }, roster.head)));
+  const k1 = await sign(owner, 'rekey', rekeyBody({ epoch: epoch(1) }, roster.head));
+  assert.deepEqual(roster.apply(k1), [k1]);
+  assert.deepEqual(roster.epoch, epoch(1));
+  assert.equal(roster.isMember(ann.id), true, 'nobody was removed');
+  assert.equal(roster.revoked.size, 0);
+  // the number counts up by one, from a rekey or a revoke alike
+  for (const skip of [1, 3]) {
+    const bad = await sign(owner, 'rekey', rekeyBody({ epoch: epoch(skip) }, roster.head));
+    assert.deepEqual(roster.apply(bad), [], `epoch ${skip} after 1`);
+  }
+  const r = await sign(owner, 'revoke', revokeBody({ id: ann.id, epoch: epoch(2) }, roster.head));
+  assert.deepEqual(roster.apply(r), [r]);
+  const k3 = await sign(owner, 'rekey', rekeyBody({ epoch: epoch(3) }, roster.head));
+  assert.deepEqual(roster.apply(k3), [k3]);
+  assert.equal(roster.epoch.n, 3);
+  // only the owner
+  const fake = await sign(eve, 'rekey', rekeyBody({ epoch: epoch(4) }, roster.head));
+  assert.deepEqual(roster.apply(fake), []);
+  assert.equal(roster.epoch.n, 3);
+});
+
+test('roster: a rekey makes an old recovery code stale, as a removal does', async () => {
+  const { owner, roster, sign } = await cast();
+  roster.apply(await sign(owner, 'recovery', { key: 'k'.repeat(43), prev: roster.head }));
+  assert.equal(roster.recoveryKey, 'k'.repeat(43));
+  roster.apply(await sign(owner, 'rekey', rekeyBody({ epoch: epoch(1) }, roster.head)));
+  assert.equal(roster.recoveryKey, null);
+  // and the chain rebuilds the same from the stored envelopes, in any order
+  const again = new Roster(owner.id);
+  again.load([...roster.chain].reverse());
+  assert.deepEqual(again.epoch, epoch(1));
+});
+
+test('envelope: a rekey carries an epoch, a request carries nothing', async () => {
+  const { owner, ann, roster, sign } = await cast();
+  const ok = await sign(owner, 'rekey', rekeyBody({ epoch: epoch(1) }, roster.head));
+  assert.equal(await verifyEnvelope(ok, room), true);
+  const make = async (kind, body, who = owner) => {
+    const env = await createEnvelope(who, new HLC(), room, kind, body, 'x');
+    return verifyEnvelope(env, room);
+  };
+  assert.equal(await make('rekey', { prev: '' }), false, 'no epoch');
+  assert.equal(await make('rekey', { epoch: epoch(0), prev: '' }), false, 'epochs start at 1');
+  assert.equal(await make('rekey', { epoch: { n: 1, commit: 'short' }, prev: '' }), false);
+  assert.equal(await make('rekey', { epoch: epoch(1) }), false, 'no prev');
+  assert.equal(await make(REKEY_REQUEST, {}, ann), true);
+  assert.equal(await make(REKEY_REQUEST, { why: 'x' }, ann), false);
+  assert.equal(await make(REKEY_REQUEST, 'text', ann), false);
 });

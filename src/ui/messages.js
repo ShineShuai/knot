@@ -1,6 +1,8 @@
 // One message of the conversation as a list item: text with links, replies, files and image
 // cards, reactions with their emoji palette, notices and what is left of a deleted message.
-import { NOTICE_KINDS, authorIdOf, deviceNameOf, isEmoji, quoteOf } from '../chat/envelope.js';
+import {
+  NOTICE_KINDS, REKEY_REQUEST, authorIdOf, deviceNameOf, isEmoji, quoteOf,
+} from '../chat/envelope.js';
 import { noticeLine } from '../chat/notice.js';
 import { plain } from '../util/text.js';
 import { fmtSize, h, safeFileName } from './dom.js';
@@ -114,8 +116,23 @@ export class Messages {
 
   /** Membership changes, as one quiet line in the conversation. */
   #renderNotice(room, env) {
+    const asked = env.kind === REKEY_REQUEST && room.isOwner
+      && room.rekeyRequests.some((request) => request.env.id === env.id);
+    const answer = !asked ? null : h('button', { class: 'ghost' }, t('rekeyNow'));
+    if (answer) {
+      answer.addEventListener('click', async () => { // one tap: the owner changes the keys
+        answer.disabled = true;
+        try {
+          await room.rekey();
+          answer.remove();
+        } catch (err) {
+          this.ui.notify(err.message);
+          answer.disabled = false;
+        }
+      });
+    }
     return h('li', { class: 'msg gone', 'data-id': env.id },
-      h('p', { class: 'text' }, noticeLine(room, env, t)));
+      h('p', { class: 'text' }, noticeLine(room, env, t)), answer);
   }
 
   /** What is left of a deleted message: who deleted it, in its old place. */

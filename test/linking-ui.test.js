@@ -75,6 +75,8 @@ test('ui: link a phone with two codes, check the digits, then unlink it', async 
   assert.match(dialog(main).textContent, /can link devices/, 'the role, not a rank, is shown');
   const aliases = dialog(main).querySelectorAll('.device-alias').map((i) => i.value);
   assert.match(aliases.join(), /device-/, 'the phone has an alias of its own');
+  button(main, 'Unlink').click(); // the dialog says what the device keeps, then it unlinks
+  await until(() => /keeps the room keys it already has/.test(dialog(main).textContent));
   button(main, 'Unlink').click();
   await until(() => dialog(main).textContent.includes('No linked devices yet'));
   assert.deepEqual(await main.model.linkedDevices(), []);

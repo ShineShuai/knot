@@ -5,7 +5,9 @@
 import { identityFromSeed } from '../crypto/identity.js';
 import { RoomChannel } from '../net/room-channel.js';
 import { randomBytes, sha256, toB64u } from '../util/bytes.js';
-import { admitBody, recoverBody, recoveryBody, revokeBody, transferBody } from './envelope.js';
+import {
+  admitBody, recoverBody, recoveryBody, rekeyBody, revokeBody, transferBody,
+} from './envelope.js';
 import { lobbyKeys, lobbySecretOf, makeDeny, makeGrant, readRequest } from './lobby.js';
 import { encodeRecoveryCode } from './recovery.js';
 
@@ -68,14 +70,33 @@ export class OwnerDesk {
     this.#requireOwner();
     if (id === this.room.identity.member) throw new Error('Transfer the room first, then leave it');
     if (!this.room.roster.isMember(id)) throw new Error('Not a member of this room');
-    const [n, secret] = [this.hooks.epoch().n + 1, randomBytes(16)];
-    const commit = toB64u(await sha256(secret));
+    const [n, secret, commit] = await this.#newEpoch();
     const env = await this.hooks.publish(
       'revoke', revokeBody({ id, epoch: { n, commit } }, this.room.roster.head),
     );
     await this.hooks.applyEpoch(n, secret);
     this.hooks.shareEpoch(id);
     return env;
+  }
+
+  /** Owner only: change the room's channel keys now, with no one removed (a device of a member
+   *  was lost, or the room just wants fresh keys). The same rotation as after a removal: the
+   *  members are handed the new secret over their links and the old keys stop being used. Old
+   *  recovery codes stop working. */
+  async rekey() {
+    this.#requireOwner();
+    const [n, secret, commit] = await this.#newEpoch();
+    const env = await this.hooks.publish(
+      'rekey', rekeyBody({ epoch: { n, commit } }, this.room.roster.head),
+    );
+    await this.hooks.applyEpoch(n, secret);
+    this.hooks.shareEpoch(null);
+    return env;
+  }
+
+  async #newEpoch() {
+    const [n, secret] = [this.hooks.epoch().n + 1, randomBytes(16)];
+    return [n, secret, toB64u(await sha256(secret))];
   }
 
   /** Owner only: a new recovery code (and the old one stops working). Show it once, to keep

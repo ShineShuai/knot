@@ -662,6 +662,51 @@ test('rotation: removing a member moves the others to keys the removed one lacks
   assert.equal(a.roster.recoveryKey, null); // an old recovery code names the old keys
 });
 
+test('rekey: the owner changes the keys with nobody removed, the members follow', async () => {
+  const a = await ownedRoom();
+  const [ckv, cid] = [new MemoryKV(), await newIdentity()];
+  const b = await joinByCode(a, 'Bob');
+  const c = await joinByCode(a, 'Cy', { kv: ckv, identity: cid });
+  await until(() => c.roster.isMember(b.identity.id));
+  const before = a.channelId;
+  await assert.rejects(b.rekey(), /Only the room owner/);
+  await a.rekey();
+  await until(() => [a, b, c].every((r) => r.epoch === 1));
+  assert.notEqual(a.channelId, before);
+  assert.equal(b.channelId, a.channelId);
+  assert.equal(c.channelId, a.channelId);
+  assert.deepEqual([...a.roster.members.keys()].sort(), [b.identity.id, c.identity.id].sort());
+  assert.equal(a.roster.recoveryKey, null);
+  assert.equal(kinds(b).includes('rekey'), true, 'a quiet line in the conversation');
+  const again = await makeRoom({
+    name: 'Cy', secret: a.secret, owner: a.roster.founder, kv: ckv, identity: cid,
+  });
+  assert.equal(again.epoch, 1); // survives a restart
+  assert.equal(again.channelId, a.channelId);
+  await a.sendText('on the new keys');
+  await until(() => texts(b).includes('on the new keys') && texts(c).includes('on the new keys'));
+});
+
+test('rekey: a member asks, the owner sees it once and answers it by changing keys', async () => {
+  const a = await ownedRoom();
+  const b = await joinByCode(a, 'Bob');
+  const c = await joinByCode(a, 'Cy');
+  await until(() => c.roster.isMember(b.identity.id));
+  assert.deepEqual(a.rekeyRequests, []);
+  await b.requestRekey();
+  await b.requestRekey(); // asking again shows as one request, the latest
+  await until(() => a.rekeyRequests.length === 1);
+  const [request] = a.rekeyRequests;
+  assert.deepEqual([request.id, request.name], [b.identity.id, 'Bob']);
+  assert.equal(kinds(a).includes('rekey-request'), true);
+  await a.rekey();
+  assert.deepEqual(a.rekeyRequests, [], 'answered');
+  await until(() => b.epoch === 1 && b.rekeyRequests.length === 0);
+  await c.requestRekey(); // a request after the change is a new one
+  await until(() => a.rekeyRequests.length === 1);
+  assert.equal(a.rekeyRequests[0].id, c.identity.id);
+});
+
 test('rotation: a later join lands on the new channel, the removed one stays out', async () => {
   const broker = new FakeBroker();
   const a = await ownedRoom({ broker });

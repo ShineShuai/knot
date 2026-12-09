@@ -7,6 +7,7 @@ import { h } from './dom.js';
 import { t } from './i18n.js';
 import { JoinFlow, waitPanel } from './join-flow.js';
 import { printSheet } from './print-sheet.js';
+import { RemoveFlow } from './remove-device.js';
 import { ReplaceFlow, policyNote } from './replace-flow.js';
 import { ProtectFlow, gateNotes, protectLevel } from './protect-flow.js';
 import { RecoverySection } from './settings-recovery.js';
@@ -164,11 +165,7 @@ export class DevicesPage {
         ...deviceTimes(row),
         !row.original && !row.self ? h('button', {
           class: 'ghost',
-          onclick: async () => {
-            if (!confirm(t('devicesUnlinkConfirm', { name: row.alias }))) return;
-            await model.unlinkDevice(row.pub);
-            draw();
-          },
+          onclick: () => new RemoveFlow(this.ui).open(row),
         }, t('devicesUnlink')) : null);
     }));
     const save = async () => {

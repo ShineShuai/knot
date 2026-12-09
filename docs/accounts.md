@@ -248,3 +248,39 @@ nor itself. The notice is kept in `joined` and goes when the device is removed.
   with the meter or none after a warning, the devices to keep, the notes) and the new sheet
   (`ProtectFlow.sheet`, no restart, with a paragraph to destroy the old sheet). The typed pair is
   emptied when the dialog closes.
+
+## The working secret changes (S2c-5)
+
+`crypto/channel-grant.js` (pure), `AppModel` (`#maybeRotate`, `#applyGrants`), the sync items `b:`
+and `w:`. Design D10 and section 6.
+
+- **Why not a broadcast.** A new secret sent as one frame is lost by a device that is closed at
+  the time, and a plain item would give it to the device that was just removed. So each device
+  that stays gets it as a **sealed grant**, and the item stays where the device finds it when it
+  next meets any other device (over a room link as well as the working channel).
+- **Box key** (`b:<device key>` = `{ k, g }`): each device keeps an X25519 key pair (`boxkey` in
+  its store) and announces the public half signed by its device key, so that no other device can
+  put its own key in its place. Announced at every start; an older version never does.
+- **Grant** (`w:<to>:<from>` = `{ n, box, sig }`): the secret sealed to the box key of `to`, number
+  `n` of the rotation, signed by the device `from` that rotated. It is taken only if `from` is
+  still a device of ours (its `d:` item is a name, not null) and the signature and the seal
+  check out. Items are keyed by both devices so that a device sees every rotation made for it.
+- **Which secret.** `betterChannel`: the highest number, and at one number the lower hash. Two
+  devices that rotate at about the same time therefore end on the same secret, as every device
+  that stays gets both grants. The secret in use is `channel` in the store (`n >= 1`); the shared
+  `c:devices` item stays the secret number 0 and is never the carrier of a changed one.
+- **When.** A device that removes another (`unlinkDevice`), replaces the code (`replaceAccount`;
+  the devices left out are not asked) or protects the account (`protectAccount`; done by the
+  restarted device) writes the job `rotate` = `{ to: [device keys] }` in its store, and
+  `#maybeRotate` runs it as soon as every device in `to` that is still ours has announced a box
+  key; at start and when a `b:` or `d:` item arrives. If one has not, nothing changes (a device
+  that cannot receive the new secret would be left behind), the devices page says which device
+  to open (`rotationWaiting`), and the job stays across restarts.
+- **Order.** The rotating device saves the new secret first, writes the grants, waits for the
+  frames to leave, and then moves its own working channel; a restart in between goes on from the
+  saved secret and rotates again.
+- **A device that joins later** is given the secret as it is now (the rendezvous answer carries
+  `n`), and keeps it in its store, not as an item.
+- **What is not covered.** A device that leaves by itself (`leaveLink`) does not cause one; a
+  recovery code carries the channel of the day it was made; a device that missed the change and
+  shares no room with the others finds nobody on the old channel and has to join again.

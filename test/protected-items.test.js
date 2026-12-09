@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULTS } from '../src/config.js';
 import {
-  CHAIN, DeviceSync, RENDEZVOUS, joinedKey,
+  CHAIN, DeviceSync, RENDEZVOUS, boxKeyKey, grantKey, joinedKey,
 } from '../src/chat/device-sync.js';
 import { MemoryKV } from '../src/store/kv.js';
 
@@ -69,4 +69,26 @@ test('the items survive a restart', async () => {
   assert.equal(again.value(RENDEZVOUS), 'R'.repeat(43));
   assert.deepEqual(again.value(CHAIN), [stmt(0)]);
   assert.equal(again.value(joinedKey(PUB)), 'Phone');
+});
+
+test('the box key of a device and a grant for a device have a fixed shape', async () => {
+  const s = await sync();
+  const [to, from] = [PUB, 'C'.repeat(43)];
+  const box = { k: 'K'.repeat(43), g: 'G'.repeat(86) };
+  const grant = { n: 1, box: 'X'.repeat(102), sig: 'S'.repeat(86) };
+  await assert.rejects(s.set({ [boxKeyKey(to)]: { ...box, extra: 1 } }), /invalid/);
+  await assert.rejects(s.set({ [boxKeyKey(to)]: { k: 'short', g: box.g } }), /invalid/);
+  await assert.rejects(s.set({ [boxKeyKey(to)]: null }), /invalid/);
+  await assert.rejects(s.set({ [grantKey(to, from)]: { ...grant, n: 0 } }), /invalid/);
+  await assert.rejects(s.set({ [grantKey(to, from)]: { ...grant, box: 'short' } }), /invalid/);
+  await assert.rejects(s.set({ [grantKey(to, from)]: { ...grant, n: 1.5 } }), /invalid/);
+  await assert.rejects(s.set({ [`w:${to}`]: grant }), /not shared/, 'a grant names both');
+  await s.set({ [boxKeyKey(to)]: box, [grantKey(to, from)]: grant });
+  assert.deepEqual(s.value(boxKeyKey(to)), box);
+  assert.deepEqual(s.keys(`w:${to}:`), [grantKey(to, from)]);
+  assert.deepEqual(s.keys(`w:${from}:`), [], 'only the ones for that device');
+  // another device's newer item replaces it (not once, like `j:`)
+  const newer = { ...grant, n: 2 };
+  await s.merge({ [grantKey(to, from)]: stamp(newer, Date.now() + 1000) });
+  assert.equal(s.value(grantKey(to, from)).n, 2);
 });

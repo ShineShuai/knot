@@ -534,6 +534,7 @@ const en = {
   replaceWarnOver: 'This is replacement {n}, more than the maximum of 5. A later version will refuse it and ask you to move to a new account.',
   replaceSheetOld: 'Destroy the old sheet and its passphrase now: anyone who still has them could try to fork the account at their generation. Devices you did not keep must join again with this new sheet.',
   replacedBar: 'Your safety code was replaced {n} times. Each replacement leaves an old sheet that could still be used against you. Plan to move to a new account.',
+  rotationWaiting: 'The secret of the working channel was not changed yet: {names} must open a newer version of knot first, so that they can receive the new one.',
   leaveProtected: 'Take this device out of the account',
   leaveProtectedConfirm: 'Take this device out of your account? It stops sharing your identity, rooms and settings and restarts with a new identity. Your other devices stay in the account.',
 };
@@ -1066,6 +1067,7 @@ const zh = {
   replaceWarnOver: '这是第 {n} 次更换，已超过最多 5 次的上限。以后的版本会拒绝它，并要求你迁移到新账号。',
   replaceSheetOld: '请现在销毁旧安全单和它的口令：仍持有它们的人可能在那一代上让账号分叉。你没有保留的设备必须用这张新安全单重新加入。',
   replacedBar: '你的安全码已更换 {n} 次。每次更换都会留下一张仍可能被用来对付你的旧安全单。请考虑迁移到新账号。',
+  rotationWaiting: '工作通道的密钥尚未更换：{names} 必须先打开更新版本的 knot，才能收到新的密钥。',
   leaveProtected: '将此设备移出账号',
   leaveProtectedConfirm: '将此设备移出你的账号？它将不再共享你的身份、房间和设置，并以新身份重新启动。你的其他设备仍留在账号中。',
 };
@@ -1604,6 +1606,7 @@ const de = {
   replaceWarnOver: 'Das ist Ersetzung {n}, mehr als die Obergrenze von 5. Eine spätere Version lehnt sie ab und bittet dich, in ein neues Konto umzuziehen.',
   replaceSheetOld: 'Vernichte das alte Blatt und seine Passphrase jetzt: Wer sie noch hat, könnte versuchen, das Konto in ihrer Generation aufzuspalten. Geräte, die du nicht behalten hast, müssen mit diesem neuen Blatt erneut beitreten.',
   replacedBar: 'Dein Sicherheitscode wurde {n}-mal ersetzt. Jede Ersetzung hinterlässt ein altes Blatt, das noch gegen dich verwendet werden könnte. Plane den Umzug in ein neues Konto.',
+  rotationWaiting: 'Das Geheimnis des Arbeitskanals wurde noch nicht geändert: {names} müssen zuerst eine neuere Version von knot öffnen, damit sie das neue erhalten.',
   leaveProtected: 'Dieses Gerät aus dem Konto nehmen',
   leaveProtectedConfirm: 'Dieses Gerät aus deinem Konto nehmen? Es teilt dann Identität, Räume und Einstellungen nicht mehr und startet mit neuer Identität neu. Deine anderen Geräte bleiben im Konto.',
 };

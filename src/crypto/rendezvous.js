@@ -121,9 +121,9 @@ export async function decide(hello, own) {
 /** The answer to `hello` (as readHello gave it). `secret`: the working secret (16 bytes), or
  *  null for 'stale'. `chain`: the chain to tell (verified, as `decide` gave it). `identity`: the
  *  answering device, with its `cert`. */
-export async function makeAnswer(identity, { channelId, hello, secret, chain }) {
+export async function makeAnswer(identity, { channelId, hello, secret, n = 0, chain }) {
   const plain = utf8.encode(JSON.stringify({
-    secret: secret ? toB64u(secret) : null,
+    secret: secret ? toB64u(secret) : null, n,
     chain: statementTexts(chain.statements.map((s) => s.bytes)),
   }));
   const sealed = await sealBox(hello.boxPub, plain, text('knot/rv-answer', channelId, hello.id));
@@ -137,7 +137,7 @@ export async function makeAnswer(identity, { channelId, hello, secret, chain }) 
 
 /** The new device reads an answer. `own`: { cert, pub, chain } (its certificate, key and the
  *  verified chain it holds); `boxKey`: the one-time key of its hello. Resolves to
- *  { t: 'grant', secret, statements } or { t: 'stale', statements } (`statements`: bytes of the
+ *  { t: 'grant', secret, n, statements } or { t: 'stale', statements } (`statements`: bytes of the
  *  chain the answering device knows, which extends ours), or null if it is not an answer for us
  *  from a device of our account: wrong receiver, bad signature, a certificate that is not the
  *  account's or is retired, a chain that does not extend ours. */
@@ -162,7 +162,8 @@ export async function readAnswer(bytes, { channelId, selfId, boxKey, own, cache 
     if (!(await speaksForAccount(m.cert, pub, latest, own.chain.r))) return null;
     if (await retiredBy(own.pub, own.cert.g.k, latest)) return { t: 'stale', statements };
     const secret = typeof plain.secret === 'string' ? fromB64u(plain.secret) : null;
-    return secret?.length === 16 ? { t: 'grant', secret, statements } : null;
+    const n = Number.isSafeInteger(plain.n) && plain.n >= 0 ? plain.n : 0;
+    return secret?.length === 16 ? { t: 'grant', secret, n, statements } : null;
   } catch { return null; }
 }
 

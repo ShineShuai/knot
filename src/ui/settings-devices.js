@@ -2,6 +2,7 @@
 // device: make a code) and the list of linked devices, with their names and "Unlink".
 import { suggestAlias } from '../chat/device-sync.js';
 import { ALIAS_MAX } from '../chat/envelope.js';
+import { plain } from '../util/text.js';
 import { h } from './dom.js';
 import { t } from './i18n.js';
 import { JoinFlow, waitPanel } from './join-flow.js';
@@ -44,7 +45,9 @@ export class DevicesPage {
     const draw = () => {
       const section = this.#list(draw);
       save = section.save;
-      holder.replaceChildren(...section.nodes);
+      const waiting = model.rotationWaiting; // a change of the working secret that waits
+      holder.replaceChildren(...section.nodes, ...(waiting.length ? [h('p', { class: 'warn' },
+        t('rotationWaiting', { names: waiting.map(plain).join(', ') }))] : []));
       bar.hide();
     };
     draw();

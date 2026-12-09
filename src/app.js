@@ -237,15 +237,24 @@ export class AppModel extends Emitter {
    *  which account and generation the pair and the proof name, for the screen to confirm. */
   previewJoin({ code, passphrase, proof }) { return checkJoin({ code, passphrase, proof }); }
 
+  /** May this device join an account? Only one that has nothing of its own: no certificate,
+   *  no rooms and no linked devices (a device with data makes a new identity by the Move
+   *  wizard, which resets it first). */
+  get canJoin() { return !this.identity.cert && this.rooms.size === 0 && !this.#paired; }
+
+  /** Check my sheet: do `code` and `passphrase` (null: none) make the account key of the latest
+   *  generation of this account's chain? Resolves to { member, generation } or throws what
+   *  `previewJoin` throws (a JoinError or SafetyCodeError, for `joinErr_<code>`). Nothing is
+   *  stored; this device needs the chain (a device of a protected account has it). */
+  checkSheet({ code, passphrase }) {
+    return checkJoin({ code, passphrase, proof: this.#knownStatements() });
+  }
+
   /** Join the account that `code` (the safety code as text), `passphrase` (null: none) and
    *  `proof` (its statements, bytes) name: this device gets a key of its own certified for that
-   *  account, and restarts as one of its devices (`reload`). Only a device that has no account of
-   *  its own yet may do it: no certificate, no rooms and no linked devices (a device with data
-   *  makes a new identity by the Move wizard, which resets it first). */
+   *  account, and restarts as one of its devices (`reload`). Only a device that `canJoin`. */
   async joinAccount({ code, passphrase, proof, alias }) {
-    if (this.identity.cert || this.rooms.size > 0 || this.#paired) {
-      throw new Error('This device has an account of its own already');
-    }
+    if (!this.canJoin) throw new Error('This device has an account of its own already');
     const name = (alias || suggestAlias() || 'device').slice(0, ALIAS_MAX);
     const made = await prepareJoin({ code, passphrase, proof, alias: name });
     await this.kv.put(JOIN_MARKER, made.marker);

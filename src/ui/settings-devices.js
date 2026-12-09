@@ -4,6 +4,7 @@ import { suggestAlias } from '../chat/device-sync.js';
 import { ALIAS_MAX } from '../chat/envelope.js';
 import { h } from './dom.js';
 import { t } from './i18n.js';
+import { JoinFlow, waitPanel } from './join-flow.js';
 import { printSheet } from './print-sheet.js';
 import { ProtectFlow, gateNotes, protectLevel } from './protect-flow.js';
 import { RecoverySection } from './settings-recovery.js';
@@ -59,6 +60,7 @@ export class DevicesPage {
           this.#linkNewDevice(draw)),
         h('section', {}, h('h3', {}, t('linkThis')), h('p', {}, t('linkThisHelp')),
           this.#linkThisDevice()),
+        this.#joinSection(),
         h('section', {}, h('h3', {}, t('idRecoveryTitle')), new RecoverySection(this.ui).make()),
         h('section', {}, h('h3', {}, t('recoveryRestoreTitle')),
           new RecoverySection(this.ui).restore()));
@@ -84,14 +86,28 @@ export class DevicesPage {
     const proof = model.accountProof;
     const joined = proof.join('\n');
     return h('div', {}, h('h3', {}, t('protectedTitle')), h('p', {}, t('protectedIntro')),
+      model.awaitingGrant ? waitPanel(this.ui, { page: true }) : null,
       h('section', {}, h('h3', {}, t('devicesYours')), holder, bar.node),
+      h('section', {}, h('h3', {}, t('protectedAddTitle')), h('p', {}, t('protectedAddHelp'))),
       h('section', {}, h('h3', {}, t('protectedProofTitle')), h('p', {}, t('protectedProofHelp')),
         kit.copyField(joined, 3), kit.qr(joined),
         h('button', {
           onclick: () => printSheet({ code: null, member: model.identity.member, proof }),
         }, t('protectPrint'))),
-      h('p', { class: 'muted' }, t('protectedNoJoin')),
+      h('section', {}, h('h3', {}, t('sheetTitle')), h('p', {}, t('sheetHelp')),
+        h('button', { onclick: () => new JoinFlow(this.ui).check() }, t('sheetOpen'))),
       this.#separate(true));
+  }
+
+  /** Not linked, not protected: join an account that a safety code protects. Only a device with
+   *  nothing of its own can; any other is told what to do instead. */
+  #joinSection() {
+    const { model } = this.ui;
+    return h('section', {}, h('h3', {}, t('joinTitle')),
+      h('p', {}, model.canJoin ? t('joinHelp') : t('joinNotEmpty')),
+      model.canJoin ? h('button', {
+        onclick: () => new JoinFlow(this.ui).open(),
+      }, t('joinStart')) : null);
   }
 
   /** The devices with their aliases, and what Apply does with the names typed there. */

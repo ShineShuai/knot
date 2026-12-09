@@ -236,3 +236,15 @@ test('a device that was removed gets no second grant', async () => {
   assert.equal(back.sync.value(CHANNEL), undefined);
   assert.deepEqual(ada.joinedNotices.map((n) => n.name), ['Tablet']);
 });
+
+test('the waiting screen gives way to the rooms once a device lets the new one in', async () => {
+  const broker = new FakeBroker();
+  const { code, proof, club } = await protectedAda(broker);
+  const phone = await joined(broker, { code, proof });
+  const root = new fakeRoot.constructor('div');
+  mountUi(root, phone, {});
+  assert.equal(phone.awaitingGrant || phone.joinStatus === 'granted', true);
+  await until(() => /Club/.test(root.textContent)); // the room is in the list
+  assert.equal(/Waiting for one of your devices/.test(root.textContent), false);
+  assert.equal(phone.joinStatus, 'granted');
+});

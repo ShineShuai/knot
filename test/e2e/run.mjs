@@ -285,9 +285,10 @@ await check('UI: pair two browsers with codes, chat both ways, share a file', as
   assert.match(offer, /^knot1-/);
   assert.ok(await a.locator('dialog svg.qr').count() === 1, 'QR is shown');
 
-  await b.getByRole('button', { name: 'Join' }).click();
+  // exact: the start page also has "Join my account…" (a safety code), not this button
+  await b.getByRole('button', { name: 'Join', exact: true }).click();
   await b.getByPlaceholder('Link or code').fill(offer);
-  await b.locator('dialog').getByRole('button', { name: 'Join' }).click();
+  await b.locator('dialog').getByRole('button', { name: 'Join', exact: true }).click();
   const reply = await b.locator('dialog .pair .copy-field textarea').inputValue();
   assert.match(reply, /^knot1-/);
   const sasB = await b.locator('dialog strong.sas').textContent();

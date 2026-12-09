@@ -159,7 +159,9 @@ before the links close.
 Protected accounts: `h:rv` (the rendezvous secret) and `h:chain` (the statements, base64url; only
 a longer list replaces the one held) are shared by the devices of a protected account, and
 `j:<device key>` (the alias of a device that joined with the safety code) is written once, by the
-device that let it in; the others say "a device joined" (accounts document, "the rendezvous
+device that let it in; `b:<device key>` (a box key, signed by the device) and `w:<to>:<from>` (a
+sealed grant of a changed working secret) serve the rotation of the working secret; the others
+say "a device joined" (accounts document, "the rendezvous
 channel"). An older version ignores these items as unknown keys.
 
 ## Identity recovery

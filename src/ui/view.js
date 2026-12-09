@@ -91,6 +91,10 @@ class Ui {
     this.model.on('restored', () => this.#drawRestoredBar());
     this.model.on('joined', () => this.#drawJoinedBar());
     this.model.on('chain', () => this.#drawReplacedBar());
+    this.model.on('rotation', ({ waiting }) => {
+      if (!waiting.length) return;
+      this.notify(t('rotationWaiting', { names: waiting.map(plain).join(', ') }));
+    });
     this.model.on('join', (status) => { // a device that joined: waiting, replaced, let in
       if (status === 'granted') this.notify(t('joinGranted'));
       if (!this.#current) this.renderStage();

@@ -8,19 +8,22 @@ import { DeviceSeen, levelGate } from './chat/device-seen.js';
 import { ChainCache, MAX_KEEP, REPLACE_LEVEL, verifyChain } from './crypto/chain.js';
 import { JOIN_MARKER, checkJoin, commitJoin, prepareJoin } from './crypto/join.js';
 import { MARKER, commitProtect, prepareProtect, proofText } from './crypto/protect.js';
+import { newBoxKey } from './crypto/box.js';
+import {
+  betterChannel, makeBoxAnnouncement, makeGrant, readBoxAnnouncement, readGrant,
+} from './crypto/channel-grant.js';
 import { prepareReplace, replacePolicy } from './crypto/replace.js';
 import { makeSafetyCode } from './crypto/safety-code.js';
 import { statementBytes } from './crypto/rendezvous.js';
 import { equalBytes, fromB64u, toB64u } from './util/bytes.js';
 import { saveSettings } from './config.js';
-import { newBoxKey } from './crypto/box.js';
 import {
   RecoveryError, certifyDevice, makeRecoveryCode, readRecoveryCode,
 } from './crypto/identity-recovery.js';
 import { makeLinkGrant, makeLinkRequest, readLinkGrant, readLinkRequest } from './chat/devices.js';
 import {
-  CHAIN, CHANNEL, DeviceSync, RENDEZVOUS, SHARED, deviceKey, joinedKey, prefKey, readKey, roomKey,
-  suggestAlias, uniqueAlias,
+  CHAIN, CHANNEL, DeviceSync, RENDEZVOUS, SHARED, boxKeyKey, deviceKey, grantKey, joinedKey,
+  prefKey, readKey, roomKey, suggestAlias, uniqueAlias,
 } from './chat/device-sync.js';
 import { RendezvousDesk, RendezvousSeek } from './chat/rendezvous.js';
 import { ALIAS_MAX, isAlias } from './chat/envelope.js';
@@ -64,6 +67,10 @@ export class AppModel extends Emitter {
   #paired = false; // do we have other devices to keep in step? (linked, or linked to)
   #deviceRoom = null; // where our devices meet when they share no room (see #syncChannel)
   #deviceSecret = '';
+  #channelState = null; // { s, n }: a working secret from a rotation (n >= 1); none: `c:devices`
+  #boxKey = null; // where sealed grants to this device go (see crypto/channel-grant.js)
+  #rotating = false;
+  #rotationWaiting = []; // names of the devices that a pending rotation waits for
   #forgotten = false; // forgetLinking ran: this page is on its way out
   #times = null; // DeviceSeen: when our devices were online and synced
   #seenTimer = null;
@@ -99,7 +106,9 @@ export class AppModel extends Emitter {
     this.#restored = new Map(Object.entries((await this.kv.get('restored')) ?? {}));
     this.#joined = new Map(Object.entries((await this.kv.get('joined')) ?? {}));
     await this.sync.load();
-    if (this.identity.awaiting && this.sync.value(CHANNEL)) await this.#clearAwaiting();
+    this.#channelState = (await this.kv.get('channel')) ?? null;
+    this.#boxKey = (await this.kv.get('boxkey')) ?? null;
+    if (this.identity.awaiting && this.#channelNow()) await this.#clearAwaiting();
     await this.#loadSeen();
     await this.#refreshPaired();
     if (this.#paired) await this.#nameOriginal();
@@ -116,8 +125,11 @@ export class AppModel extends Emitter {
     await this.#applyRoomItems(this.sync.items, {});
     await this.#shareRooms();
     await this.#shareAccountItems();
+    await this.#announceBoxKey();
+    await this.#applyGrants(); // a rotation that reached us while this device was closed
     await this.#syncChannel();
     await this.#syncRendezvous();
+    await this.#maybeRotate();
     if (this.rooms.size) await this.#persist(); // writes back what an older version dropped
     this.#seenTimer ??= setInterval(() => this.#tickSeen(), 60_000);
     this.#seenTimer.unref?.();
@@ -232,6 +244,7 @@ export class AppModel extends Emitter {
     });
     await this.kv.put(MARKER, made.marker);
     await commitProtect(this.kv);
+    if (kept.length) await this.kv.put('rotate', { to: kept }); // done by the restarted device
     this.identity.erase();
     const proof = proofText([made.statement]);
     return { code: code.text, proof, member: made.member, reload: true };
@@ -315,17 +328,142 @@ export class AppModel extends Emitter {
     await this.#syncChannel();
     await this.#syncRendezvous();
     this.emit('chain');
+    await this.#queueRotation(kept.filter((pub) => pub !== this.#ownPub));
     return {
       code: fresh.text, proof: proofText(statements), member: made.member,
       generation: made.generation,
     };
   }
 
+  // ---- the working secret: rotation with sealed grants (design D10) ----------------------------
+
+  /** Which working secret this device uses now: { s, n } (`n`: how many times it was changed;
+   *  0 is the shared item `c:devices`), or null if it has none. */
+  #channelNow() {
+    if (this.#channelState?.n >= 1) return this.#channelState;
+    const item = this.sync.value(CHANNEL);
+    return item ? { s: item, n: 0 } : null;
+  }
+
+  async #saveChannel(state) {
+    this.#channelState = state;
+    await this.kv.put('channel', state);
+  }
+
+  /** The id of the working channel's room (devices on one working secret share it), and how
+   *  often the secret was changed: for tests and the diagnostics. Never the secret. */
+  get channelId() { return this.#deviceRoom?.id ?? null; }
+
+  get channelNumber() { return this.#channelNow()?.n ?? null; }
+
+  /** Tell the other devices where to send a grant: this device's box key, signed by its key. */
+  async #announceBoxKey() {
+    if (!this.#paired) return;
+    if (!this.#boxKey) {
+      this.#boxKey = await newBoxKey();
+      await this.kv.put('boxkey', this.#boxKey);
+    }
+    const key = boxKeyKey(this.#ownPub);
+    if (this.sync.value(key)?.k === toB64u(this.#boxKey.pub)) return;
+    const item = await makeBoxAnnouncement(this.identity, this.#boxKey.pub);
+    this.#broadcastSync(await this.sync.set({ [key]: item }, { lenient: true }));
+  }
+
+  /** A rotation (ours or another device's) may have made a grant for this device: take the
+   *  best secret there is (the highest number, at one number the lower hash). Only grants
+   *  signed by a device of ours that is still ours count. Resolves to whether we moved. */
+  async #applyGrants() {
+    if (!this.#boxKey || !this.#paired) return false;
+    const to = this.#ownPub;
+    const found = [];
+    for (const key of this.sync.keys(`w:${to}:`)) {
+      const from = key.slice(-43);
+      if (typeof this.sync.value(deviceKey(from)) !== 'string') continue; // not ours, or removed
+      const item = this.sync.value(key);
+      const grant = item && await readGrant({ to, from, item, boxKey: this.#boxKey });
+      if (grant) found.push(grant);
+    }
+    const now = this.#channelNow();
+    const current = now && { secret: fromB64u(now.s), n: now.n };
+    const best = await betterChannel(current, ...found);
+    if (!best || best === current) return false;
+    await this.#saveChannel({ s: toB64u(best.secret), n: best.n });
+    await this.#syncChannel();
+    this.emit('channel');
+    return true;
+  }
+
+  /** Change the working secret for `to` (keys of devices that stay) once each of them has
+   *  announced a box key: written down first, so a restart finds it and goes on. */
+  async #queueRotation(to) {
+    if (!to.length) return;
+    await this.kv.put('rotate', { to });
+    await this.#maybeRotate();
+  }
+
+  async #maybeRotate() {
+    if (this.#rotating || !this.#paired) return;
+    const job = await this.kv.get('rotate');
+    if (!job) return;
+    this.#rotating = true;
+    try {
+      const ours = new Map(this.deviceRows().filter((r) => !r.self).map((r) => [r.pub, r]));
+      const to = job.to.filter((pub) => ours.has(pub)); // devices removed since are not asked
+      if (!to.length) {
+        await this.kv.delete('rotate');
+        return;
+      }
+      const boxes = {};
+      const waiting = [];
+      for (const pub of to) {
+        const item = this.sync.value(boxKeyKey(pub));
+        const boxPub = item ? await readBoxAnnouncement(pub, item) : null;
+        if (boxPub) boxes[pub] = boxPub;
+        else waiting.push(ours.get(pub).alias || pub.slice(0, 6));
+      }
+      if (waiting.length) { // a device that cannot receive one would be left behind: wait
+        this.#tellRotation(waiting);
+        return;
+      }
+      await this.#rotateTo(boxes);
+      await this.kv.delete('rotate');
+      this.#tellRotation([]);
+    } finally {
+      this.#rotating = false;
+    }
+  }
+
+  /** Names of the devices that a rotation that was asked for waits for (they have not announced
+   *  a box key: not opened since the update). Empty when nothing waits. */
+  get rotationWaiting() { return this.#rotationWaiting; }
+
+  #tellRotation(waiting) {
+    if (waiting.join('\n') === this.#rotationWaiting.join('\n')) return;
+    this.#rotationWaiting = waiting;
+    this.emit('rotation', { waiting });
+  }
+
+  async #rotateTo(boxes) {
+    const n = (this.#channelNow()?.n ?? 0) + 1;
+    const secret = newRoomSecret();
+    await this.#saveChannel({ s: toB64u(secret), n }); // ours first: a restart goes on from here
+    const items = {};
+    for (const [pub, toBoxPub] of Object.entries(boxes)) {
+      items[grantKey(pub, this.#ownPub)] = await makeGrant(this.identity, {
+        to: pub, toBoxPub, secret, n,
+      });
+    }
+    this.#broadcastSync(await this.sync.set(items)); // over the links there are now
+    await new Promise((resolve) => setTimeout(resolve, 200)); // the frames are out before we move
+    await this.#syncChannel();
+    this.emit('channel');
+  }
+
   // ---- new devices of a protected account: the rendezvous channel (design 5.2) ---------------
 
   /** Did this device join an account and not get the working secret yet? It has nothing to
    *  show until a device of the account answers (`joinStatus`). */
-  get awaitingGrant() { return !!this.identity.awaiting && !this.sync.value(CHANNEL); }
+  get awaitingGrant() { return !!this.identity.awaiting && !this.#channelNow(); }
 
   /** Where a device that joined stands: null (not waiting), 'connecting' | 'waiting' | 'offline'
    *  (calling, or no broker to call on), 'granted' (a device answered: the working secret came
@@ -420,13 +558,13 @@ export class AppModel extends Emitter {
   /** The working secret of our devices; made now if the account has none yet (a protected
    *  device that never had another one). */
   async #workingSecret() {
-    let secret = this.sync.value(CHANNEL);
-    if (!secret) {
-      secret = toB64u(newRoomSecret());
-      this.#broadcastSync(await this.sync.set({ [CHANNEL]: secret }));
+    let now = this.#channelNow();
+    if (!now) {
+      now = { s: toB64u(newRoomSecret()), n: 0 };
+      this.#broadcastSync(await this.sync.set({ [CHANNEL]: now.s }));
       await this.#syncChannel();
     }
-    return fromB64u(secret);
+    return { secret: fromB64u(now.s), n: now.n };
   }
 
   /** A new device was given the working secret by us: name it, tell our devices (they say "a
@@ -448,8 +586,12 @@ export class AppModel extends Emitter {
   async #takeAnswer(answer) {
     if (this.#joinState) return;
     if (answer.t === 'grant') {
-      const item = { v: toB64u(answer.secret), ms: Date.now(), c: 0, by: 'grant' };
-      await this.sync.merge({ [CHANNEL]: item });
+      if (answer.n >= 1) { // the account's secret was changed since: it is not a shared item
+        await this.#saveChannel({ s: toB64u(answer.secret), n: answer.n });
+      } else {
+        const item = { v: toB64u(answer.secret), ms: Date.now(), c: 0, by: 'grant' };
+        await this.sync.merge({ [CHANNEL]: item });
+      }
       await this.#clearAwaiting();
       await this.#syncChannel();
       await this.#shareAccountItems();
@@ -731,7 +873,7 @@ export class AppModel extends Emitter {
    *  gets everything from the original device. The original device makes the secret; it travels in
    *  the shared state. */
   async #syncChannel() {
-    let secret = this.#paired ? this.sync.value(CHANNEL) : null;
+    let secret = this.#paired ? this.#channelNow()?.s : null;
     if (this.#paired && !secret && !this.isLinked) {
       secret = toB64u(newRoomSecret());
       this.#broadcastSync(await this.sync.set({ [CHANNEL]: secret }));
@@ -806,6 +948,9 @@ export class AppModel extends Emitter {
       if (key.startsWith('d:') && item.v === null) await this.#forgetDevice(key.slice(2));
     }
     if (CHANNEL in accepted) await this.#syncChannel();
+    const some = (prefix) => Object.keys(accepted).some((key) => key.startsWith(prefix));
+    if (some('w:')) await this.#applyGrants();
+    if (some('b:') || some('d:')) await this.#maybeRotate();
     if (CHAIN in accepted) this.emit('chain');
     if (CHAIN in accepted && this.#deviceRoom) await this.#publishProof(this.#deviceRoom);
     if (CHAIN in accepted || RENDEZVOUS in accepted) await this.#syncRendezvous();
@@ -870,6 +1015,7 @@ export class AppModel extends Emitter {
     for (const room of this.rooms.values()) await room.unlinkDevice(devicePub).catch(() => {});
     await this.#forgetDevice(devicePub);
     await this.#syncChannel();
+    await this.#queueRotation(this.deviceRows().filter((r) => !r.self).map((r) => r.pub));
   }
 
   // ---- identity recovery (see crypto/identity-recovery.js) ---------------------------------
@@ -1018,6 +1164,9 @@ export class AppModel extends Emitter {
     this.#seek?.stop();
     await this.kv.delete('delegate');
     await this.kv.delete('sync');
+    await this.kv.delete('channel');
+    await this.kv.delete('rotate');
+    this.#channelState = null;
     // A new key: the old one stays withdrawn in the rooms that saw the unlink, so with it this
     // device could never be linked to the same original device again.
     await this.kv.delete('identity');

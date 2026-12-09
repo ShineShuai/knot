@@ -96,7 +96,8 @@ export class RendezvousSeek extends Emitter {
 
 /** A device of the account answers the calls on its rendezvous channel. `hooks`:
  *  `chain()` -> the verified chain this device knows, or null; `secret()` -> the working secret
- *  (16 bytes; made if the account has none yet); `refuses(hello)`: true for a device that was
+ *  { secret (16 bytes), n (how often it was changed) }, made if the account has none yet;
+ *  `refuses(hello)`: true for a device that was
  *  removed (it gets no answer); `granted(hello)`: a device was given the secret. */
 export class RendezvousDesk {
   #channel = null; #keys = null; #cache = new ChainCache(); #budget; #recent = new Map();
@@ -137,11 +138,12 @@ export class RendezvousDesk {
     const { cert, pub } = this.identity;
     const verdict = await decide(hello, { cert, pub, chain });
     if (!verdict || this.hooks.refuses(hello)) return;
-    const secret = verdict.kind === 'grant' ? await this.hooks.secret() : null;
+    const given = verdict.kind === 'grant' ? await this.hooks.secret() : null;
     const answer = await makeAnswer(this.identity, {
-      channelId: this.#keys.id, hello, secret, chain: verdict.chain,
+      channelId: this.#keys.id, hello, secret: given?.secret ?? null, n: given?.n ?? 0,
+      chain: verdict.chain,
     });
     await this.#channel.sendSignal(hello.id, answer);
-    if (secret) await this.hooks.granted(hello);
+    if (given) await this.hooks.granted(hello);
   }
 }

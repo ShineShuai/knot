@@ -14,6 +14,8 @@
 //   c:devices        the secret of the channel where our devices meet when they share no room
 //   h:rv             the rendezvous secret of a protected account: where a new device calls
 //   h:chain          the statements of a protected account (the proof); only ever gets longer
+//   b:<device key>   the box key of a device (signed by its device key): where a grant goes
+//   w:<to>:<from>    a grant of a new working secret from device `from`, sealed to device `to`
 //   j:<device key>   a device joined with the safety code: its alias (set once, by the device
 //                    that let it in; the others say "a device joined")
 import { saveSettings } from '../config.js';
@@ -36,8 +38,12 @@ export const CHANNEL = 'c:devices';
 export const RENDEZVOUS = 'h:rv';
 export const CHAIN = 'h:chain';
 export const joinedKey = (pub) => `j:${pub}`;
+export const boxKeyKey = (pub) => `b:${pub}`;
+export const grantKey = (to, from) => `w:${to}:${from}`;
 const DEVICE = /^d:[A-Za-z0-9_-]{43}$/;
 const JOINED = /^j:[A-Za-z0-9_-]{43}$/;
+const BOXKEY = /^b:[A-Za-z0-9_-]{43}$/;
+const GRANT = /^w:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/;
 const MAX_STATEMENTS = 100;
 const ROOM = /^r:[A-Za-z0-9_-]{16}$/;
 const READ = /^k:[A-Za-z0-9_-]{16}$/;
@@ -60,6 +66,13 @@ const CHECKS = {
 };
 const B64U = /^[A-Za-z0-9_-]+$/;
 const statementText = (x) => typeof x === 'string' && x.length <= 600 && B64U.test(x);
+const text = (v, min, max = min) => typeof v === 'string' && v.length >= min && v.length <= max
+  && B64U.test(v);
+const validBoxKey = (v) => !!v && typeof v === 'object' && Object.keys(v).length === 2
+  && text(v.k, 43) && text(v.g, 86);
+const validGrant = (v) => !!v && typeof v === 'object' && Object.keys(v).length === 3
+  && Number.isSafeInteger(v.n) && v.n >= 1 && v.n < 2 ** 31 && text(v.box, 100, 110)
+  && text(v.sig, 86);
 const validRoom = (v) => v === null || (!!v && typeof v === 'object'
   && Object.keys(v).every((k) => ['s', 'l', 'o'].includes(k))
   && typeof v.s === 'string' && v.s.length === 22 && B64U.test(v.s)
@@ -77,6 +90,8 @@ const validValue = (key, v) => {
   if (key === CHANNEL) return typeof v === 'string' && v.length === 22 && B64U.test(v);
   if (key === RENDEZVOUS) return typeof v === 'string' && v.length === 43 && B64U.test(v);
   if (key === CHAIN) return isList(v, MAX_STATEMENTS, statementText) && v.length > 0;
+  if (BOXKEY.test(key)) return validBoxKey(v);
+  if (GRANT.test(key)) return validGrant(v);
   if (JOINED.test(key)) return isAlias(v) && v.length > 0;
   if (DEVICE.test(key)) return v === null || isAlias(v);
   if (ROOM.test(key)) return validRoom(v);
@@ -85,7 +100,7 @@ const validValue = (key, v) => {
   return !!CHECKS[key]?.(v);
 };
 const known = (key) => SHARED.includes(key) || DEVICE.test(key) || ROOM.test(key)
-  || READ.test(key) || PREF.test(key) || JOINED.test(key)
+  || READ.test(key) || PREF.test(key) || JOINED.test(key) || BOXKEY.test(key) || GRANT.test(key)
   || [CHANNEL, RENDEZVOUS, CHAIN].includes(key);
 const validItem = (key, i) => !!i && typeof i === 'object' && validValue(key, i.v)
   && Number.isSafeInteger(i.ms) && i.ms >= 0 && i.ms <= Date.now() + MAX_FUTURE_MS
@@ -160,6 +175,9 @@ export class DeviceSync extends Emitter {
 
   /** Is there an item for `key` (a value, or null: withdrawn)? */
   has(key) { return key in this.#items; }
+
+  /** The keys of the items that start with `prefix` (for the grants meant for one device). */
+  keys(prefix) { return Object.keys(this.#items).filter((key) => key.startsWith(prefix)); }
 
   /** Our own changes: `patch` maps keys to new values. Returns the items that changed (to
    *  send on). Throws if a value is not acceptable, unless `lenient`: then that value is

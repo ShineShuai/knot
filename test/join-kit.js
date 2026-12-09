@@ -9,7 +9,8 @@ import { commitProtect } from '../src/crypto/protect.js';
 import { newRoomSecret } from '../src/crypto/room-keys.js';
 import { MemoryKV } from '../src/store/kv.js';
 import { PROTOCOL } from '../src/version.js';
-import { FakeLink } from './fakes.js';
+import { toB64u } from '../src/util/bytes.js';
+import { FakeLink, until } from './fakes.js';
 
 export const PASS = 'correct horse';
 export const NEW_PASS = 'another passphrase';
@@ -58,4 +59,19 @@ export async function joined(broker, sheet, alias = 'Phone', { pass = PASS, ...e
   });
   stop(fresh);
   return restart(kv, 'Ada', broker, extra);
+}
+
+export const pub = (model) => toB64u(model.identity.pub);
+
+/** Ada's protected device, a Phone and a Tablet that joined; all know each other, have
+ *  announced their box keys and report their protocol level. */
+export async function trio(broker) {
+  const sheet = await protectedAda(broker);
+  const phone = await joined(broker, sheet, 'Phone');
+  const tablet = await joined(broker, sheet, 'Tablet');
+  await until(() => phone.joinStatus === 'granted' && tablet.joinStatus === 'granted');
+  const { ada } = sheet;
+  await until(() => [ada, phone, tablet].every((m) => m.deviceRows().length === 3));
+  await until(() => ada.replaceGate({ level: PROTOCOL }).ok);
+  return { ...sheet, phone, tablet };
 }

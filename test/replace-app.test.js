@@ -5,7 +5,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CHAIN, RENDEZVOUS } from '../src/chat/device-sync.js';
 import { replacePolicy } from '../src/crypto/replace.js';
-import { toB64u } from '../src/util/bytes.js';
 import { PROTOCOL } from '../src/version.js';
 import { FakeBroker, until } from './fakes.js';
 import { applyDelegation } from '../src/crypto/delegation.js';
@@ -14,24 +13,10 @@ import { newRoomSecret } from '../src/crypto/room-keys.js';
 import { MemoryKV } from '../src/store/kv.js';
 import { newIdentity } from './helpers.js';
 import {
-  NEW_PASS, PASS, joined, open, protectedAda, restart, stop, stopAll,
+  NEW_PASS, PASS, joined, open, protectedAda, pub, restart, stop, stopAll, trio,
 } from './join-kit.js';
 
 test.afterEach(stopAll);
-
-const pub = (model) => toB64u(model.identity.pub);
-
-/** Ada's protected device, a Phone and a Tablet that joined; all see each other. */
-async function trio(broker) {
-  const sheet = await protectedAda(broker);
-  const phone = await joined(broker, sheet, 'Phone');
-  const tablet = await joined(broker, sheet, 'Tablet');
-  await until(() => phone.joinStatus === 'granted' && tablet.joinStatus === 'granted');
-  const { ada } = sheet;
-  await until(() => [ada, phone, tablet].every((m) => m.deviceRows().length === 3));
-  await until(() => ada.replaceGate({ level: PROTOCOL }).ok); // each reported its protocol level
-  return { ...sheet, phone, tablet };
-}
 
 test('Replace: the kept device goes on, the left-out one starts over, rooms learn', async () => {
   const broker = new FakeBroker();

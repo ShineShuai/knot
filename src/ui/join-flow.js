@@ -18,7 +18,7 @@ export function joinErrorText(err) {
 
 /** The safety code and the passphrase, as inputs that do not correct what is typed. `read()`
  *  gives { code, passphrase } (passphrase null if the account has none); `wipe()` empties them. */
-function sheetFields() {
+export function sheetFields() {
   const plain = {
     autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
   };
@@ -40,10 +40,12 @@ function sheetFields() {
   };
 }
 
-const onChange = (el, fn) => el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', fn);
+export const onChange = (el, fn) => {
+  el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', fn);
+};
 
 /** Empty the typed pair when the dialog closes: it is the key to the account. */
-function wipeOnClose(kit, wipe) {
+export function wipeOnClose(kit, wipe) {
   const done = () => {
     kit.dialog.removeEventListener('close', done);
     wipe();

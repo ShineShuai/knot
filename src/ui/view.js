@@ -79,8 +79,10 @@ class Ui {
     this.protectBar = new ProtectBar(this);
     this.restoredBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
     this.joinedBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
+    this.replacedBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
     this.root.replaceChildren(
-      this.updateBar, this.folderBar, this.restoredBar, this.joinedBar, this.backupBar.node,
+      this.updateBar, this.folderBar, this.restoredBar, this.joinedBar, this.replacedBar,
+      this.backupBar.node,
       this.protectBar.node, this.shell,
       this.callPanel.element, this.toast, this.dialog,
     );
@@ -88,6 +90,7 @@ class Ui {
     this.opts.folder?.on('state', () => this.#drawFolderBar());
     this.model.on('restored', () => this.#drawRestoredBar());
     this.model.on('joined', () => this.#drawJoinedBar());
+    this.model.on('chain', () => this.#drawReplacedBar());
     this.model.on('join', (status) => { // a device that joined: waiting, replaced, let in
       if (status === 'granted') this.notify(t('joinGranted'));
       if (!this.#current) this.renderStage();
@@ -134,6 +137,7 @@ class Ui {
     this.#drawFolderBar();
     this.#drawRestoredBar();
     this.#drawJoinedBar();
+    this.#drawReplacedBar();
     this.backupBar.start();
     this.protectBar.start();
     return this;
@@ -239,6 +243,18 @@ class Ui {
           await model.unlinkDevice(notices[0].pub);
         }
       } }, t('joinedBarRemove'))] : []),
+    );
+  }
+
+  /** From the 4th replacement of the safety code on, a bar that stays (design D20): each
+   *  replacement leaves an old sheet, and the way out is a new account. */
+  #drawReplacedBar() {
+    const made = this.model.replacementsMade;
+    this.replacedBar.hidden = made < 4;
+    if (made < 4) return;
+    this.replacedBar.replaceChildren(
+      h('span', {}, t('replacedBar', { n: made })),
+      h('button', { onclick: () => this.settingsDialogs.devices() }, t('joinedBarOpen')),
     );
   }
 

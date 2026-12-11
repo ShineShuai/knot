@@ -13,6 +13,8 @@
 //                    name?: our own name for it }; null once there are none
 //   c:devices        the secret of the channel where our devices meet when they share no room
 //   h:rv             the rendezvous secret of a protected account: where a new device calls
+//                    (after a Replace a list: the new one first, then the earlier ones, which
+//                    only tell a device with an old sheet that it was replaced)
 //   h:chain          the statements of a protected account (the proof); only ever gets longer
 //   b:<device key>   the box key of a device (signed by its device key): where a grant goes
 //   w:<to>:<from>    a grant of a new working secret from device `from`, sealed to device `to`
@@ -45,6 +47,8 @@ const JOINED = /^j:[A-Za-z0-9_-]{43}$/;
 const BOXKEY = /^b:[A-Za-z0-9_-]{43}$/;
 const GRANT = /^w:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/;
 const MAX_STATEMENTS = 100;
+/** Rendezvous channels listened on: the current one and the ones of the last three sheets. */
+export const CHANNELS_MAX = 4;
 const ROOM = /^r:[A-Za-z0-9_-]{16}$/;
 const READ = /^k:[A-Za-z0-9_-]{16}$/;
 const PREF = /^p:[A-Za-z0-9_-]{16}$/;
@@ -88,7 +92,11 @@ const validStamp = (v) => !!v && typeof v === 'object' && Object.keys(v).length 
   && Number.isSafeInteger(v.ms) && v.ms >= 0 && Number.isSafeInteger(v.c) && v.c >= 0;
 const validValue = (key, v) => {
   if (key === CHANNEL) return typeof v === 'string' && v.length === 22 && B64U.test(v);
-  if (key === RENDEZVOUS) return typeof v === 'string' && v.length === 43 && B64U.test(v);
+  if (key === RENDEZVOUS) { // the channel in use, or a list: it first, then the ones before it
+    const one = (x) => typeof x === 'string' && x.length === 43 && B64U.test(x);
+    const list = Array.isArray(v) && v.length >= 1 && v.length <= CHANNELS_MAX;
+    return one(v) || (list && v.every(one));
+  }
   if (key === CHAIN) return isList(v, MAX_STATEMENTS, statementText) && v.length > 0;
   if (BOXKEY.test(key)) return validBoxKey(v);
   if (GRANT.test(key)) return validGrant(v);

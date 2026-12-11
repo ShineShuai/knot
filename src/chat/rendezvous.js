@@ -103,8 +103,12 @@ export class RendezvousDesk {
   #channel = null; #keys = null; #cache = new ChainCache(); #budget; #recent = new Map();
   #stopped = false;
 
-  constructor({ identity, secret, settings, WS, health = null, hooks, now = Date.now }) {
-    Object.assign(this, { identity, secret, settings, WS, health, hooks, now });
+  /** `staleOnly`: the channel of a sheet that was replaced: a device that calls there is told so
+   *  and never given the working secret (its sheet cannot add devices any more). */
+  constructor({
+    identity, secret, settings, WS, health = null, hooks, now = Date.now, staleOnly = false,
+  }) {
+    Object.assign(this, { identity, secret, settings, WS, health, hooks, now, staleOnly });
     this.#budget = new VerifyBudget(ANSWER_PER_MINUTE, ANSWER_BURST, now);
   }
 
@@ -138,6 +142,7 @@ export class RendezvousDesk {
     const { cert, pub } = this.identity;
     const verdict = await decide(hello, { cert, pub, chain });
     if (!verdict || this.hooks.refuses(hello)) return;
+    if (this.staleOnly && verdict.kind !== 'stale') return;
     const given = verdict.kind === 'grant' ? await this.hooks.secret() : null;
     const answer = await makeAnswer(this.identity, {
       channelId: this.#keys.id, hello, secret: given?.secret ?? null, n: given?.n ?? 0,

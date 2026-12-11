@@ -15,6 +15,7 @@ import { buildInfo, versionLabel } from '../build.js';
 import { dragHasFiles } from './attach.js';
 import { BackupBar } from './backup-bar.js';
 import { JoinFlow, waitPanel } from './join-flow.js';
+import { ResetFlow } from './move-flow.js';
 import { RemoveFlow } from './remove-device.js';
 import { ProtectBar } from './protect-bar.js';
 import { CallPanel } from './call-view.js';
@@ -81,9 +82,11 @@ class Ui {
     this.restoredBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
     this.joinedBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
     this.replacedBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
+    this.moveBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
+    this.endedBar = h('div', { class: 'update-bar', role: 'status', hidden: true });
     this.root.replaceChildren(
       this.updateBar, this.folderBar, this.restoredBar, this.joinedBar, this.replacedBar,
-      this.backupBar.node,
+      this.moveBar, this.endedBar, this.backupBar.node,
       this.protectBar.node, this.shell,
       this.callPanel.element, this.toast, this.dialog,
     );
@@ -91,7 +94,8 @@ class Ui {
     this.opts.folder?.on('state', () => this.#drawFolderBar());
     this.model.on('restored', () => this.#drawRestoredBar());
     this.model.on('joined', () => this.#drawJoinedBar());
-    this.model.on('chain', () => this.#drawReplacedBar());
+    this.model.on('chain', () => { this.#drawReplacedBar(); this.#drawEndedBar(); });
+    this.model.on('move', () => this.#drawMoveBar());
     this.model.on('rotation', ({ waiting }) => {
       if (!waiting.length) return;
       this.notify(t('rotationWaiting', { names: waiting.map(plain).join(', ') }));
@@ -143,6 +147,8 @@ class Ui {
     this.#drawRestoredBar();
     this.#drawJoinedBar();
     this.#drawReplacedBar();
+    this.#drawMoveBar();
+    this.#drawEndedBar();
     this.backupBar.start();
     this.protectBar.start();
     return this;
@@ -258,6 +264,41 @@ class Ui {
     this.replacedBar.replaceChildren(
       h('span', {}, t('replacedBar', { n: made })),
       h('button', { onclick: () => this.settingsDialogs.devices() }, t('joinedBarOpen')),
+    );
+  }
+
+  /** After the reset of a Move: what to do next, until the person says it is done. */
+  #drawMoveBar() {
+    const move = this.model.moveState;
+    this.moveBar.hidden = !move;
+    if (!move) return;
+    const giveUp = h('button', { class: 'ghost', onclick: async () => {
+      if (confirm(t('moveBarGiveUpConfirm'))) await this.model.finishMove();
+    } }, t('moveBarGiveUp'));
+    this.moveBar.replaceChildren(
+      ...(move.step === 'join' ? [
+        h('span', {}, t('moveBarJoin')),
+        h('button', {
+          onclick: () => new JoinFlow(this).open({ first: true, proof: move.proof.join('\n') }),
+        }, t('moveBarJoinGo')),
+      ] : [
+        h('span', {}, t('moveBarRestore')),
+        h('button', { onclick: () => this.settingsDialogs.open('data') }, t('moveBarRestoreGo')),
+        h('button', { class: 'ghost', onclick: () => this.model.finishMove() }, t('moveBarDone')),
+      ]),
+      giveUp,
+    );
+  }
+
+  /** The account was closed (a Move on another device): this device cannot write as it. */
+  #drawEndedBar() {
+    const ended = this.model.accountEnded;
+    this.endedBar.hidden = !ended;
+    if (!ended) return;
+    this.endedBar.replaceChildren(
+      h('span', {}, t('endedBar')),
+      h('button', { onclick: () => this.settingsDialogs.open('data') }, t('endedBarBackup')),
+      h('button', { onclick: () => new ResetFlow(this).open() }, t('endedBarReset')),
     );
   }
 

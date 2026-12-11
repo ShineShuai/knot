@@ -10,6 +10,7 @@ import { applyDelegation } from '../src/crypto/delegation.js';
 import { loadIdentity } from '../src/crypto/identity.js';
 import { newRoomSecret } from '../src/crypto/room-keys.js';
 import { MemoryKV } from '../src/store/kv.js';
+import { noteBackup } from '../src/store/reminder.js';
 import { mountUi } from '../src/ui/view.js';
 import { PROTOCOL } from '../src/version.js';
 import { randomBytes, toB64u } from '../src/util/bytes.js';
@@ -160,7 +161,7 @@ test('Replace shows the new sheet once, keeps the ticked device, and asks first'
   assert.equal((await p.model.checkSheet({ code: shownCode, passphrase: NEXT })).generation, 2);
 });
 
-test('from the 2nd replacement the policy speaks, from the 4th a bar stays', async () => {
+test('the policy: speaks from the 2nd, a bar and a backup from the 4th, no 6th', async () => {
   const { p, code } = await protectedAccount();
   assert.equal(p.ui.replacedBar.hidden, true);
   let [current, pass] = [code, WORDS];
@@ -180,6 +181,9 @@ test('from the 2nd replacement the policy speaks, from the 4th a bar stays', asy
   await again();
   await again();
   assert.equal(p.ui.replacedBar.hidden, true, 'three replacements: no bar yet');
+  await assert.rejects(again(), { code: 'backup' }); // the 4th needs a backup file of the last day
+  assert.equal(p.model.replacementsMade, 3);
+  await noteBackup(p.kv);
   await again();
   assert.equal(p.model.replacementsMade, 4);
   assert.equal(p.ui.replacedBar.hidden, false);
@@ -190,6 +194,28 @@ test('from the 2nd replacement the policy speaks, from the 4th a bar stays', asy
   dialog(p).close();
   await again();
   await openReplace(p);
-  assert.match(dialog(p).textContent, /This is replacement 6, more than the maximum of 5/);
-  assert.equal(button(p, 'Replace the safety code').disabled, false, 'only said before Move');
+  assert.match(dialog(p).textContent, /This would be replacement 6, more than the maximum of 5/);
+  assert.equal(button(p, 'Replace the safety code').disabled, true, 'refused');
+  assert.equal(!!button(p, 'Move to a new account…'), true, 'the way out is offered');
+  await assert.rejects(again(), { code: 'move' });
+  assert.equal(p.model.replacementsMade, 5);
+});
+
+test('the 4th replacement: the dialog asks for a backup first', async () => {
+  const { p, code } = await protectedAccount();
+  let [current, pass] = [code, WORDS];
+  for (let i = 0; i < 3; i++) {
+    const made = await p.model.replaceAccount({
+      code: current, passphrase: pass, newPassphrase: NEXT, keep: [], level: PROTOCOL,
+    });
+    [current, pass] = [made.code, NEXT];
+  }
+  await openReplace(p);
+  assert.match(dialog(p).textContent, /Save one first/);
+  assert.equal(button(p, 'Replace the safety code').disabled, true);
+  dialog(p).close();
+  await noteBackup(p.kv);
+  await openReplace(p);
+  assert.equal(/Save one first/.test(dialog(p).textContent), false);
+  assert.equal(button(p, 'Replace the safety code').disabled, false);
 });

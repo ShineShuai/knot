@@ -131,7 +131,7 @@ export class Room extends Emitter {
   constructor(
     {
       identity, secret, label, owner = null, kv, settings, iceServers, linkFactory, WS, derive,
-      callEnv = {}, health = null,
+      callEnv = {}, health = null, rejoinFrom = null,
     },
     keys,
   ) {
@@ -140,6 +140,7 @@ export class Room extends Emitter {
     /** Membership, when the room has an owner (null: anyone with the secret may join). */
     this.roster = owner ? new Roster(owner) : null;
     this.removed = false; // the owner removed us
+    this.rejoinFrom = rejoinFrom; // the account this one moved from (told to the owner on a knock)
     this.secret = secret;
     this.label = label;
     this.settings = settings; // live object: edits in Settings apply to new connections
@@ -423,6 +424,10 @@ export class Room extends Emitter {
   removeModerator(id) { return this.#desk.setRole(id, 'member'); }
   removeMember(id) { return this.#desk.removeMember(id); }
 
+  /** Owner: admit the member `id` (their account id) without a request, as the first step of a
+   *  handover (Move); resolves to the envelope, or null if they are one already. */
+  admitMember(id, name) { return this.#desk.admit(id, name); }
+
   /** Owner: change this room's keys now, with no one removed (see OwnerDesk.rekey). */
   rekey() { return this.#desk.rekey(); }
 
@@ -552,7 +557,8 @@ export class Room extends Emitter {
     if (!this.#brokersOn() || !this.ownerOnline) return;
     const { lobbySecret, ownerId } = await this.joinLinkParts();
     const ask = new JoinRequest({
-      identity: this.identity, lobbySecret, ownerId, name: this.#name, greeting: 'rejoining',
+      identity: this.identity, lobbySecret, ownerId, name: this.#name,
+      greeting: this.rejoinFrom ? `rejoining, was ${this.rejoinFrom}` : 'rejoining',
       settings: this.settings, WS: this.WS,
     });
     this.#knock = ask;

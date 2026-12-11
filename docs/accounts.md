@@ -240,10 +240,11 @@ nor itself. The notice is kept in `joined` and goes when the device is removed.
   after Remove); a device that never meets another one still has its certificate refused by the
   rooms, which hold the statement.
 - **The policy (D20)**, in the creating client only: `replacePolicy(made)`. Warnings from the 2nd
-  replacement (3 recommended), stronger from the 4th, and \"beyond the maximum\" (5) from the 6th;
-  from the 4th a bar stays on every device (`ui/view.js`, `replacedBar`). The refusal and the
-  fresh backup wait for Move (`MOVE_SHIPPED`): until then the policy only speaks.
-- **The screens.** A \"Replace the safety code\" section on the page of a protected account, with
+  replacement (3 recommended), stronger from the 4th, and "beyond the maximum" (5) from the 6th;
+  from the 4th a bar stays on every device (`ui/view.js`, `replacedBar`). Since Move exists
+  (`MOVE_SHIPPED`) the 4th replacement and later need a backup file saved in the last day, and a
+  6th is refused: the dialog points to Move.
+- **The screens.** A "Replace the safety code" section on the page of a protected account, with
   the policy sentence and the gate; the dialog (the current pair, the new passphrase typed twice
   with the meter or none after a warning, the devices to keep, the notes) and the new sheet
   (`ProtectFlow.sheet`, no restart, with a paragraph to destroy the old sheet). The typed pair is
@@ -304,3 +305,42 @@ and `w:`. Design D10 and section 6.
   room's keys change. A box, on by default, changes the keys of the rooms we own now and asks the
   owners of the others: one request, at most once a day per room (`rekeyAsked` in the store). The
   working secret is rotated first (S2c-5), then the room keys.
+
+## Move to a new account (S4)
+
+`crypto/move.js` (`makeAccountSheet`, `prepareEnd`), `AppModel` (`makeMoveAccount`, `moveAway`,
+`resetDevice`, `moveState`, `moveToRestore`, `finishMove`, `accountEnded`), `ui/move-flow.js`,
+`store/backup.js` (`restore`), `Room` (`admitMember`, `rejoinFrom`). Design D21 and section 5.7.
+
+- **When.** The replacements are used up (a 6th is refused, and the 4th and later need a backup
+  file saved in the last day: `replacePolicy`, `MOVE_SHIPPED`), a fresh start after a compromise,
+  or any time. It needs the current code and passphrase: with them lost there is no Move.
+- **The wizard** (one dialog, nothing irreversible before step 4): 1 the current pair, checked
+  (`checkSheet`); 2 the passphrase of the new account; 3 the new sheet (the code is made then and
+  shown once; it must be written down); 4 hand over and close; 5 a backup file, saved and read
+  back; 6 reset. What the steps hold lives in the dialog and goes when it closes.
+- **The new account has no device.** `makeAccountSheet` makes a root key in memory, signs statement
+  1 (it keeps nobody) and erases the key; the account is a pair plus its proof, and its id is known
+  at once.
+- **Hand over and close** (`moveAway`). The pair is checked first. Then, for every room we own:
+  `admit` the new id, then `transfer` the room to it; a room that fails stops the Move before
+  anything is closed (try again, or go on and take the room back later with its owner recovery
+  code). Then the `end` statement, signed with the old pair, goes to every room and to the other
+  devices (`h:chain`): from its stamp on the old account's devices cannot write (the stamp is above
+  the handover just made, so that counts). Devices of the old account that were not reset show a
+  bar (`accountEnded`): back up, reset, join the new account.
+- **Backup after the handover**, not before it: the file then holds the `admit`, `transfer` and
+  `end` envelopes and the old chain, so the restored history verifies and the room is ours again
+  on the new account. Nothing is lost by waiting: the data is only deleted at the reset.
+  `restore` verifies a message of a device of generation 1 or later against the chain built from
+  the `replace` envelopes in the same file (before this, those messages were all skipped).
+- **Reset.** `resetDevice` stops the app, empties the store (`kv.clear`, twice, with a pause for a
+  write on its way) and keeps one note, `move`: the old and new account ids and the new proof. It
+  survives the reset and nothing secret is in it.
+- **After the reset** a bar leads on: join the new account (the Join dialog, with the proof there
+  and as the first device: `joinAccount({ first })`, nobody lets it in because the account has no
+  other device), then restore the backup, then Done. Rooms others own: the room knocks by itself
+  with "rejoining, was <old id>" (`Room.rejoinFrom`) and the owner or a moderator decides, as
+  for any new identity.
+- **Other devices** of the old account see the closed account and join the new one the same way
+  (reset first, since Join is for a device with nothing).

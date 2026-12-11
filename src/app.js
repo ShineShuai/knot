@@ -12,11 +12,13 @@ import { newBoxKey } from './crypto/box.js';
 import {
   betterChannel, makeBoxAnnouncement, makeGrant, readBoxAnnouncement, readGrant,
 } from './crypto/channel-grant.js';
+import { makeAccountSheet, prepareEnd } from './crypto/move.js';
 import { prepareReplace, replacePolicy } from './crypto/replace.js';
 import { makeSafetyCode } from './crypto/safety-code.js';
 import { statementBytes } from './crypto/rendezvous.js';
 import { equalBytes, fromB64u, toB64u } from './util/bytes.js';
 import { saveSettings } from './config.js';
+import { lastBackup } from './store/reminder.js';
 import {
   RecoveryError, certifyDevice, makeRecoveryCode, readRecoveryCode,
 } from './crypto/identity-recovery.js';
@@ -71,6 +73,8 @@ export class AppModel extends Emitter {
   #boxKey = null; // where sealed grants to this device go (see crypto/channel-grant.js)
   #rotating = false;
   #rotationWaiting = []; // names of the devices that a pending rotation waits for
+  #move = null; // after a reset in a Move: { oldMember, newMember, proof, step }
+  #ended = false; // an `end` statement closed this device's account
   #forgotten = false; // forgetLinking ran: this page is on its way out
   #times = null; // DeviceSeen: when our devices were online and synced
   #seenTimer = null;
@@ -106,6 +110,7 @@ export class AppModel extends Emitter {
     this.#restored = new Map(Object.entries((await this.kv.get('restored')) ?? {}));
     this.#joined = new Map(Object.entries((await this.kv.get('joined')) ?? {}));
     await this.sync.load();
+    this.#move = (await this.kv.get('move')) ?? null;
     this.#channelState = (await this.kv.get('channel')) ?? null;
     this.#boxKey = (await this.kv.get('boxkey')) ?? null;
     if (this.identity.awaiting && this.#channelNow()) await this.#clearAwaiting();
@@ -130,6 +135,7 @@ export class AppModel extends Emitter {
     await this.#syncChannel();
     await this.#syncRendezvous();
     await this.#maybeRotate();
+    await this.#refreshEnded();
     if (this.rooms.size) await this.#persist(); // writes back what an older version dropped
     this.#seenTimer ??= setInterval(() => this.#tickSeen(), 60_000);
     this.#seenTimer.unref?.();
@@ -270,10 +276,10 @@ export class AppModel extends Emitter {
   /** Join the account that `code` (the safety code as text), `passphrase` (null: none) and
    *  `proof` (its statements, bytes) name: this device gets a key of its own certified for that
    *  account, and restarts as one of its devices (`reload`). Only a device that `canJoin`. */
-  async joinAccount({ code, passphrase, proof, alias }) {
+  async joinAccount({ code, passphrase, proof, alias, first = false }) {
     if (!this.canJoin) throw new Error('This device has an account of its own already');
     const name = (alias || suggestAlias() || 'device').slice(0, ALIAS_MAX);
-    const made = await prepareJoin({ code, passphrase, proof, alias: name });
+    const made = await prepareJoin({ code, passphrase, proof, alias: name, first });
     await this.kv.put(JOIN_MARKER, made.marker);
     await commitJoin(this.kv);
     this.identity.erase();
@@ -302,7 +308,11 @@ export class AppModel extends Emitter {
     if (kept.length > MAX_KEEP) throw new Error(`At most ${MAX_KEEP} devices can stay valid`);
     const gate = this.replaceGate({ keep: kept, level });
     if (!gate.ok) throw Object.assign(new Error('Some devices must be updated first'), { gate });
-    if (replacePolicy(this.replacementsMade).blocked) throw new Error('Move to a new account');
+    const policy = replacePolicy(this.replacementsMade);
+    if (policy.blocked) throw Object.assign(new Error('Move to a new account'), { code: 'move' });
+    if (policy.needsBackup && !(await this.backupFresh())) {
+      throw Object.assign(new Error('Save a backup file first'), { code: 'backup' });
+    }
     // above every stamp seen so far: what retired devices wrote before it still counts
     const ms = Math.max(
       Date.now(), chain.statements.at(-1).ms + 1, ...[...this.rooms.values()].map((r) => r.hlc.ms),
@@ -333,6 +343,97 @@ export class AppModel extends Emitter {
       code: fresh.text, proof: proofText(statements), member: made.member,
       generation: made.generation,
     };
+  }
+
+  // ---- Move to a new account (design 5.7) ------------------------------------------------------
+
+  /** Was a backup file saved in the last day (what the 4th replacement on needs)? */
+  async backupFresh(now = Date.now()) { return now - (await lastBackup(this.kv)) < 24 * 3600_000; }
+
+  /** Did an `end` statement close this device's account? Then it cannot write any more. */
+  get accountEnded() { return this.#ended; }
+
+  async #refreshEnded() {
+    const ended = !!(await this.#accountChain())?.ended;
+    if (ended !== this.#ended) this.#ended = ended;
+  }
+
+  /** Where this device is in a Move after its reset (null: not in one): { oldMember, newMember,
+   *  proof (texts, may be empty), step: 'join' | 'restore' }. */
+  get moveState() { return this.#move; }
+
+  /** Step 2 of a Move: the new account, made here from a new safety code and `newPassphrase`
+   *  (null: none) and not stored: { code, proof (texts), member }. The person writes it down. */
+  async makeMoveAccount({ newPassphrase }) {
+    const fresh = await makeSafetyCode();
+    const made = await makeAccountSheet({ code: fresh, passphrase: newPassphrase });
+    return { code: fresh.text, proof: proofText(made.proof), member: made.member };
+  }
+
+  /** Steps 3 and 4: hand every room we own to the new account `to` (admit, then transfer), then
+   *  close this one with an `end` statement signed by the current pair (`code`, `passphrase`).
+   *  Afterwards this device cannot write. If a room cannot be handed over nothing is closed
+   *  and the error says which (`moved`, `failed`): try again, or `force` to go on (a room not
+   *  handed over can be taken back with its owner recovery code). Resolves to { moved }. */
+  async moveAway({ code, passphrase, to, force = false }) {
+    const chain = this.identity.cert && !this.awaitingGrant ? await this.#accountChain() : null;
+    if (!chain || chain.ended) {
+      throw new Error('Only a device of an open protected account can move');
+    }
+    await this.checkSheet({ code, passphrase }); // the pair first: nothing is done on a wrong one
+    const [moved, failed] = [[], []];
+    const name = this.settings.name || 'device';
+    for (const room of this.rooms.values()) {
+      if (!room.isOwner) continue;
+      try {
+        await room.admitMember(to, name);
+        await room.transferOwnership(to);
+        moved.push(room.label);
+      } catch (err) {
+        console.error('hand over', err);
+        failed.push(room.label);
+      }
+    }
+    if (failed.length && !force) {
+      throw Object.assign(new Error('Some rooms could not be handed over'), { moved, failed });
+    }
+    const ms = Math.max(
+      Date.now(), chain.statements.at(-1).ms + 1, ...[...this.rooms.values()].map((r) => r.hlc.ms),
+    ) + 1; // above the handover just made: those envelopes must still count
+    const made = await prepareEnd({ chain, current: { code, passphrase }, ms });
+    const statements = [...this.#knownStatements(), made.statement];
+    for (const room of this.rooms.values()) await room.publishChain(statements).catch(() => {});
+    this.#broadcastSync(await this.sync.set({ [CHAIN]: proofText(statements) }));
+    if (this.#deviceRoom) await this.#publishProof(this.#deviceRoom);
+    await this.#syncRendezvous();
+    await this.#refreshEnded();
+    this.emit('chain');
+    return { moved };
+  }
+
+  /** Step 5: delete everything on this device and keep only a note of where the Move stands
+   *  (`move`: { oldMember, newMember?, proof? }). The page reloads after it. */
+  async resetDevice(move = null) {
+    this.stop();
+    await this.kv.clear();
+    await new Promise((resolve) => setTimeout(resolve, 300)); // a write that was on its way
+    await this.kv.clear();
+    if (move) await this.kv.put('move', { proof: [], newMember: null, ...move, step: 'join' });
+  }
+
+  /** The new account was joined on this device: now the backup comes back. */
+  async moveToRestore() {
+    if (!this.#move) return;
+    this.#move = { ...this.#move, step: 'restore' };
+    await this.kv.put('move', this.#move);
+    this.emit('move');
+  }
+
+  /** The Move is over (or given up): forget where it stood. */
+  async finishMove() {
+    await this.kv.delete('move');
+    this.#move = null;
+    this.emit('move');
   }
 
   // ---- the working secret: rotation with sealed grants (design D10) ----------------------------
@@ -951,7 +1052,10 @@ export class AppModel extends Emitter {
     const some = (prefix) => Object.keys(accepted).some((key) => key.startsWith(prefix));
     if (some('w:')) await this.#applyGrants();
     if (some('b:') || some('d:')) await this.#maybeRotate();
-    if (CHAIN in accepted) this.emit('chain');
+    if (CHAIN in accepted) {
+      await this.#refreshEnded();
+      this.emit('chain');
+    }
     if (CHAIN in accepted && this.#deviceRoom) await this.#publishProof(this.#deviceRoom);
     if (CHAIN in accepted || RENDEZVOUS in accepted) await this.#syncRendezvous();
     await this.#noteJoinedItems(accepted);
@@ -1321,6 +1425,7 @@ export class AppModel extends Emitter {
       linkFactory: this.linkFactory,
       callEnv: this.callEnv,
       health: this.brokerHealth ?? null,
+      rejoinFrom: this.#move?.oldMember ?? null,
       iceServers: () => this.iceServers(),
     };
   }

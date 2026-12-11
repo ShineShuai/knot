@@ -56,14 +56,16 @@ export function wipeOnClose(kit, wipe) {
 export class JoinFlow {
   constructor(ui) { this.ui = ui; }
 
-  /** Join my account: the pair and the proof, the typing check, then Join. */
-  open() {
+  /** Join my account: the pair and the proof, the typing check, then Join. `first`: the account
+   *  has no device (a Move made it), so none will let this one in; `proof`: its text if known. */
+  open({ first = false, proof: known = '' } = {}) {
     const { model, kit } = this.ui;
     if (!model.canJoin) {
       return kit.open(t('joinTitle'), h('p', { class: 'warn' }, t('joinNotEmpty')));
     }
     const fields = sheetFields();
     const proof = kit.codeInput(t('joinProofPlaceholder'), () => check());
+    proof.area.value = known;
     const name = h('input', {
       type: 'text', maxLength: ALIAS_MAX, value: suggestAlias() ?? '',
       placeholder: t('linkDeviceName'), 'aria-label': t('linkDeviceName'),
@@ -102,7 +104,8 @@ export class JoinFlow {
       if (!approved || !confirm(t('joinConfirm'))) return;
       footer.primary.disabled = true;
       try {
-        await model.joinAccount({ ...approved, alias: name.value.trim() });
+        await model.joinAccount({ ...approved, alias: name.value.trim(), first });
+        if (first) await model.moveToRestore();
         fields.wipe();
         this.ui.notify(t('joinDone'));
         location.reload();
@@ -113,7 +116,7 @@ export class JoinFlow {
     };
 
     kit.open(t('joinTitle'),
-      h('p', {}, t('joinHelp')),
+      h('p', {}, first ? t('moveJoinFirst') : t('joinHelp')),
       ...fields.nodes,
       h('h3', {}, t('joinProofLabel')), proof.node,
       h('label', {}, t('linkDeviceName'), name),

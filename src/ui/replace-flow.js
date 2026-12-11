@@ -8,6 +8,7 @@ import { passphraseHint, passphraseOk } from '../crypto/safety-code.js';
 import { h } from './dom.js';
 import { t } from './i18n.js';
 import { joinErrorText, onChange, sheetFields, wipeOnClose } from './join-flow.js';
+import { MoveFlow } from './move-flow.js';
 import { ProtectFlow, gateNotes, protectLevel } from './protect-flow.js';
 
 const HINTS = { weak: 'protectHintWeak', ok: 'protectHintOk', good: 'protectHintGood' };
@@ -23,9 +24,11 @@ export function policyNote(model) {
 export class ReplaceFlow {
   constructor(ui) { this.ui = ui; }
 
-  open() {
+  async open() {
     const { model, kit } = this.ui;
     const level = protectLevel(this.ui);
+    const policy = replacePolicy(model.replacementsMade);
+    const backed = !policy.needsBackup || await model.backupFresh();
     const rows = model.deviceRows();
     const self = rows.find((row) => row.self);
     const current = sheetFields();
@@ -50,10 +53,12 @@ export class ReplaceFlow {
       meter.textContent = none.checked || !HINTS[how] ? '' : t(HINTS[how]);
       const gate = model.replaceGate({ keep: [...kept(), self.pub], level });
       const tooMany = kept().length + 1 > MAX_KEEP;
-      const said = [policyNote(model), ...gateNotes(model, gate), tooMany && t('replaceTooMany')]
-        .filter(Boolean).map((text) => h('p', { class: 'warn' }, text));
+      const said = [
+        policyNote(model), ...gateNotes(model, gate), tooMany && t('replaceTooMany'),
+        policy.blocked && t('replaceMoveHint'), !backed && t('replaceNeedsBackup'),
+      ].filter(Boolean).map((text) => h('p', { class: 'warn' }, text));
       notes.replaceChildren(...said);
-      go.disabled = !gate.ok || tooMany;
+      go.disabled = !gate.ok || tooMany || policy.blocked || !backed;
     };
     for (const el of [pass, again, none, ...keeps.map(({ box }) => box)]) onChange(el, refresh);
 
@@ -100,9 +105,11 @@ export class ReplaceFlow {
           box, ' ', row.alias || row.pub.slice(0, 6)),
         row.seen ? null : h('span', { class: 'muted warn' }, t('replaceNeverSeen'))))),
       notes,
-      h('div', { class: 'actions dialog-footer' }, go, h('button', {
-        onclick: () => this.ui.settingsDialogs.open('devices'),
-      }, t('cancel'))));
+      h('div', { class: 'actions dialog-footer' }, go,
+        policy.blocked ? h('button', {
+          onclick: () => new MoveFlow(this.ui).open(),
+        }, t('moveStart')) : null,
+        h('button', { onclick: () => this.ui.settingsDialogs.open('devices') }, t('cancel'))));
     wipeOnClose(kit, wipe);
     refresh();
   }

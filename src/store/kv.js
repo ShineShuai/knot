@@ -6,6 +6,8 @@ export class MemoryKV {
   async get(key) { return this.#map.get(key); }
   async put(key, value) { this.#map.set(key, value); this.onWrite?.(key); }
   async delete(key) { this.#map.delete(key); this.onWrite?.(key); }
+  /** Everything: a device that starts over (Move). */
+  async clear() { this.#map.clear(); }
   /** All [key, value] pairs whose key starts with `prefix`, sorted by key. */
   async list(prefix = '') {
     return [...this.#map].filter(([k]) => k.startsWith(prefix)).sort(
@@ -92,6 +94,10 @@ export class IdbKV {
     this.#wrote(key);
     return result;
   }
+
+  /** Everything, in one transaction: a device that starts over (Move). Not reported to
+   *  `onWrite`: the folder backup must not learn of it as a change to save. */
+  clear() { return this.#run('readwrite', (s) => s.clear()); }
 
   list(prefix = '') {
     return this.#withDb((db) => new Promise((resolve, reject) => {

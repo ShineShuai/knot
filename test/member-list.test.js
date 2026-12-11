@@ -243,6 +243,17 @@ test('a device with a new identity asks the owner to let it in; the owner decide
   assert.equal(room(again).knocking, false);
 });
 
+test('after a Move the knock says which account it came from', async () => {
+  const { broker, bob, home } = await clubWithBob();
+  const was = 'oldAccount1';
+  await bob.kv.put('move', { step: 'restore', oldMember: was, newMember: null, proof: [] });
+  const again = await startOver(broker, bob);
+  await until(() => home.joinRequests.length === 1, 10_000);
+  assert.equal(home.joinRequests[0].greeting, `rejoining, was ${was}`);
+  await home.approveJoin(home.joinRequests[0].id); // the owner decides, as for any new identity
+  await until(() => !room(again).unadmitted, 8000);
+});
+
 test('it does not knock while the owner is away, and not again once declined', async () => {
   const { broker, owner, bob, home } = await clubWithBob();
   goOffline(owner);

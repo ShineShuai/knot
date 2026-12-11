@@ -10,14 +10,14 @@ import { deriveAccount } from './safety-code.js';
 
 /** The policy of design D20, in the creating client only (the protocol has no cap): this many
  *  replacements are recommended, this many are the most. The refusal and the fresh backup that
- *  go with the maximum switch on when Move (D21) ships; until then they are only said. */
+ *  go with the maximum switched on when Move (D21) shipped: `MOVE_SHIPPED`. */
 export const REPLACE_RECOMMENDED = 3;
 export const REPLACE_MAX = 5;
-export const MOVE_SHIPPED = false;
+export const MOVE_SHIPPED = true;
 
 /** What the policy says about the next replacement, given how many were made (statements after
  *  the first). { next, warn: from the 2nd, strong: from the 4th, over: beyond the maximum,
- *  blocked: refused, needsBackup: a fresh backup is due; both only once Move exists }. */
+ *  blocked: refused (move to a new account instead), needsBackup: a fresh backup is due }. */
 export function replacePolicy(made) {
   const next = made + 1;
   const over = next > REPLACE_MAX;

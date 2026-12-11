@@ -92,8 +92,12 @@ export async function openAccount({ chain, code, passphrase }) {
 /** Make everything Join needs, store nothing: a device key and its certificate of the generation
  *  the pair speaks for. `alias`: the device's name. Resolves to { marker, member, generation };
  *  `marker` is the record to write (it holds the rendezvous secret that the pair makes, which
- *  reveals nothing of the pair). Throws JoinError as `checkJoin` does. */
-export async function prepareJoin({ code, passphrase, proof, alias, ms = Date.now() }) {
+ *  reveals nothing of the pair). `first`: this is the first device of an account that has none (a
+ *  Move), so no device will answer it: it starts with nothing to wait for. Throws JoinError as
+ *  `checkJoin` does. */
+export async function prepareJoin({
+  code, passphrase, proof, alias, first = false, ms = Date.now(),
+}) {
   const chain = await readProof(proof);
   const account = await deriveAccount(await readCode(code), passphrase);
   try {
@@ -104,7 +108,10 @@ export async function prepareJoin({ code, passphrase, proof, alias, ms = Date.no
       h: chain.hashes[generation - 1], ms,
     });
     return {
-      marker: { v: 1, cert, chain: proof, stored: fresh.stored, rv: account.rendezvous.slice() },
+      marker: {
+        v: 1, cert, chain: proof, stored: fresh.stored, rv: account.rendezvous.slice(),
+        ...(first ? { first: true } : {}),
+      },
       member, generation,
     };
   } finally { account.erase(); }
@@ -117,10 +124,11 @@ export async function commitJoin(kv) {
   const marker = await kv.get(JOIN_MARKER);
   if (!marker?.stored || !marker.cert || !Array.isArray(marker.chain)) return false;
   await kv.put('identity', marker.stored);
-  // `awaiting`: it has no working secret yet (see AppModel.awaitingGrant)
+  // `awaiting`: it has no working secret yet (see AppModel.awaitingGrant); the first device of an
+  // account has no one to wait for
   await kv.put('delegate', {
     cert: marker.cert, chain: marker.chain.map((s) => toB64u(s)), rv: toB64u(marker.rv),
-    awaiting: true,
+    awaiting: !marker.first,
   });
   await kv.delete(JOIN_MARKER);
   return true;

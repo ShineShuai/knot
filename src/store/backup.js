@@ -5,7 +5,8 @@
 // shared files and previews. The file is encrypted: AES-GCM under a key made from a passphrase
 // (PBKDF2), with the header authenticated.
 import { DEFAULTS, networkProblems } from '../config.js';
-import { verifyEnvelope } from '../chat/envelope.js';
+import { AccountChains } from '../chat/account-chains.js';
+import { statementOf, verifyEnvelope } from '../chat/envelope.js';
 import { deriveRoomKeys } from '../crypto/room-keys.js';
 import { VERSION } from '../version.js';
 import { concat, fromB64u, fromUtf8, randomBytes, utf8 } from '../util/bytes.js';
@@ -142,6 +143,18 @@ const goodEpoch = (e) => !!e && Number.isSafeInteger(e.n) && e.n >= 1 && e.n <= 
   && typeof e.s === 'string' && e.s.length === 22 && B64U.test(e.s);
 const goodId = (s) => typeof s === 'string' && s.length > 0 && s.length <= 100;
 
+/** The chains of the accounts that wrote in one room, from the `replace` envelopes the backup
+ *  holds: a message from a device of generation 1 or later only verifies against the chain of its
+ *  account. A statement that does not check out is left out (what depends on it is skipped). */
+async function chainsOf(list) {
+  const chains = new AccountChains({ perDay: Infinity });
+  const statements = list
+    .map(([, env]) => (env?.kind === 'replace' ? statementOf(env.body) : null))
+    .filter(Boolean).sort((a, b) => a.n - b.n);
+  for (const st of statements) await chains.add(st.bytes, { load: true }).catch(() => {});
+  return chains;
+}
+
 /** Put a snapshot into the store without overwriting what is there: new rooms are added,
  *  messages already held stay, a key epoch only moves forward, settings of the backup win.
  *  Messages are signature-checked like any that arrives from a peer. Resolves to how many
@@ -202,10 +215,12 @@ export async function restore(kv, snapshot, { progress = () => {} } = {}) {
   let looked = 0;
   for (const [roomId, list] of byRoom) {
     const held = new Set((await kv.list(`m:${roomId}:`)).map(([key]) => key));
+    const chains = await chainsOf(list);
+    const limits = { chainOf: (root) => chains.chainOf(root) };
     for (let i = 0; i < list.length; i += 50) {
       await Promise.all(list.slice(i, i + 50).map(async ([key, env]) => {
         if (held.has(key)) return;
-        if (!(await verifyEnvelope(env, roomId))) { done.skipped++; return; }
+        if (!(await verifyEnvelope(env, roomId, limits))) { done.skipped++; return; }
         await kv.put(key, env);
         done.messages++;
       }));

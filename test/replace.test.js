@@ -107,10 +107,10 @@ test('at most 16 devices can stay valid', async () => {
   );
 });
 
-test('the policy: warnings from the 2nd replacement, strong from the 4th, none refused', () => {
+test('the policy: warnings from the 2nd, a backup from the 4th, refused from the 6th', () => {
   assert.equal(REPLACE_RECOMMENDED, 3);
   assert.equal(REPLACE_MAX, 5);
-  assert.equal(MOVE_SHIPPED, false, 'the block waits for Move (D21)');
+  assert.equal(MOVE_SHIPPED, true, 'Move exists (D21), so the limits hold');
   const at = (made) => replacePolicy(made);
   assert.deepEqual([at(0).next, at(0).warn, at(0).strong, at(0).over], [1, false, false, false]);
   assert.deepEqual([at(1).next, at(1).warn, at(1).strong], [2, true, false]);
@@ -119,6 +119,8 @@ test('the policy: warnings from the 2nd replacement, strong from the 4th, none r
   assert.deepEqual([at(4).next, at(4).strong, at(4).over], [5, true, false]);
   assert.deepEqual([at(5).next, at(5).over], [6, true]);
   for (let made = 0; made < 9; made++) {
-    assert.deepEqual([at(made).blocked, at(made).needsBackup], [false, false], 'only said');
+    assert.deepEqual(
+      [at(made).blocked, at(made).needsBackup], [made + 1 > 5, made + 1 >= 4], `after ${made}`,
+    );
   }
 });

@@ -8,6 +8,7 @@ import { t } from './i18n.js';
 import { JoinFlow, waitPanel } from './join-flow.js';
 import { printSheet } from './print-sheet.js';
 import { RemoveFlow } from './remove-device.js';
+import { MoveFlow } from './move-flow.js';
 import { ReplaceFlow, policyNote } from './replace-flow.js';
 import { ProtectFlow, gateNotes, protectLevel } from './protect-flow.js';
 import { RecoverySection } from './settings-recovery.js';
@@ -101,7 +102,10 @@ export class DevicesPage {
         }, t('protectPrint'))),
       h('section', {}, h('h3', {}, t('sheetTitle')), h('p', {}, t('sheetHelp')),
         h('button', { onclick: () => new JoinFlow(this.ui).check() }, t('sheetOpen'))),
-      model.awaitingGrant ? null : this.#replaceSection(),
+      model.awaitingGrant || model.accountEnded ? null : this.#replaceSection(),
+      model.awaitingGrant || model.accountEnded ? null : h('section', {},
+        h('h3', {}, t('moveTitle')), h('p', {}, t('moveSectionHelp')),
+        h('button', { onclick: () => new MoveFlow(this.ui).open() }, t('moveStart'))),
       this.#separate(true));
   }
 

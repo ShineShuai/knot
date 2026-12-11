@@ -121,6 +121,8 @@ export class Messages {
     const answer = !asked ? null : h('button', { class: 'ghost' }, t('rekeyNow'));
     if (answer) {
       answer.addEventListener('click', async () => { // one tap: the owner changes the keys
+        const older = room.appGaps.older.map(plain); // an older app would be cut off by it
+        if (older.length && !confirm(t('rekeyOlder', { names: older.join(', ') }))) return;
         answer.disabled = true;
         try {
           await room.rekey();

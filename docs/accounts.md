@@ -97,8 +97,8 @@ either as it was or protected. The code is shown once and kept nowhere; neither 
 passphrase, the seed or the account key. The device restarts: its rooms then publish the
 statement (`Room.publishChain`, also for rooms joined later).
 
-Protect waits until every device kept reports protocol level `REPLACE_LEVEL` (6): in this
-version `PROTOCOL` is still 5, so the screen cannot offer it yet.
+Protect waits until every device kept reports protocol level `REPLACE_LEVEL` (6), which this
+version does (`PROTOCOL` is 6): a device kept on an older version has to be updated first.
 
 `makeEnd` (chain.js) makes the `end` statement; nothing in the app uses it before the move flow.
 
@@ -344,3 +344,22 @@ and `w:`. Design D10 and section 6.
   for any new identity.
 - **Other devices** of the old account see the closed account and join the new one the same way
   (reset first, since Join is for a device with nothing).
+
+## What protocol level 6 means for people on older versions
+
+`PROTOCOL` (`src/version.js`) is announced in presence and in the sync frames, and nothing else
+depends on it besides the screens that wait for it (Protect, Replace, Move on the devices a person
+keeps). It is not stored, no format changes with it, and no link is refused for it. What an update
+to level 6 does for people still on level 5:
+
+- **The notes.** While both are online in a room, the level 5 person sees "{name}: newer app than
+  yours" and the level 6 person "{name}: older app than yours" (`Room.appGaps`). That note is the
+  only explanation an older app gets for what follows.
+- **The Protect bar** shows on the original devices that have rooms, until "Later" (a week). Protect
+  itself waits for every device kept to be level 6.
+- **What an older app does not see**, once someone uses it: the messages of a protected account
+  (their certificates have a generation), the `replace` envelopes, and the owner's `rekey`: after a
+  `rekey` it cannot follow the room's keys and is cut off from that room until it updates. A room
+  where nobody protects and nobody changes keys goes on exactly as before.
+- **Before a rekey** the owner is told which members online are on an older app (the Unlink dialog,
+  and a question on the owner's tap on a request). Members that are offline cannot be known.

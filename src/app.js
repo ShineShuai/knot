@@ -1158,6 +1158,16 @@ export class AppModel extends Emitter {
     return done;
   }
 
+  /** Members online on an older app in the rooms we own: new room keys would cut them off (an
+   *  older app does not know `rekey`) until they update. By name, once each. */
+  get rekeyOlder() {
+    const names = new Set();
+    for (const room of this.rooms.values()) {
+      if (room.isOwner) for (const name of room.appGaps.older) names.add(name);
+    }
+    return [...names];
+  }
+
   /** How many rooms Remove can change the keys of or ask about: { owned, others }. */
   get rekeyReach() {
     const rooms = [...this.rooms.values()].filter((r) => r.roster && !r.removed);

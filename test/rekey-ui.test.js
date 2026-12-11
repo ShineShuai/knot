@@ -130,3 +130,36 @@ test('asking the owners of other rooms: once a day a room, never our own', async
   p.model.rooms.delete('also');
   assert.equal(await p.model.rekeyOwnedRooms(), 1, 'our own room');
 });
+
+test('members on an older app are named before new keys cut them off', async () => {
+  const p = await person();
+  assert.deepEqual(p.model.rekeyOlder, []);
+  Object.defineProperty(p.club, 'appGaps', { get: () => ({ older: ['Bob', 'Cy'], newer: [] }) });
+  assert.deepEqual(p.model.rekeyOlder, ['Bob', 'Cy']);
+  await openUnlink(p);
+  assert.match(dialog(p).textContent, /Bob, Cy: older app than yours\. They cannot follow new/);
+  // the owner's tap on a request asks first, and a no changes nothing
+  dialog(p).close();
+  const bob = await newIdentity();
+  const ask = await createEnvelope(bob, p.club.hlc, p.club.id, REKEY_REQUEST, {}, 'Bob');
+  Object.defineProperty(p.club, 'rekeyRequests', {
+    get: () => (p.club.roster.chain.some((env) => env.kind === 'rekey')
+      ? [] : [{ id: bob.id, env: ask }]),
+  });
+  p.club.log.add(ask);
+  p.ui.select(p.club);
+  await until(() => /Bob asks the owner/.test(p.root.textContent));
+  globalThis.confirm = () => false;
+  find(p.root, 'button', 'Change the keys now')[0].click();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(p.club.epoch, 0);
+  globalThis.confirm = () => true;
+  find(p.root, 'button', 'Change the keys now')[0].click();
+  await until(() => p.club.epoch === 1);
+});
+
+test('without an older app nothing is said and nothing is asked', async () => {
+  const p = await person();
+  await openUnlink(p);
+  assert.equal(/older app/.test(dialog(p).textContent), false);
+});

@@ -11,5 +11,8 @@ export const VERSION = '0.4.0';
  *    4  more rules: a name for everyone, the owner may delete, the largest file (a level 3 app
  *       keeps the rules it knows and ignores these)
  *    5  moderators: an `admit` with a `role`, and admits signed by a moderator (an older app
- *       stops following the member list at the first such admit) */
-export const PROTOCOL = 5;
+ *       stops following the member list at the first such admit)
+ *    6  accounts protected by a safety code: certificates of a generation, `replace` envelopes
+ *       (statements) and the owner's `rekey` (an older app drops them: it does not see what a
+ *       protected member writes, and cannot follow the room's keys after a `rekey`) */
+export const PROTOCOL = 6;

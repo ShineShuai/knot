@@ -44,8 +44,8 @@ test('a device that was closed gets its grant when it meets another one', async 
   stop(phone);
   await ada.unlinkDevice(pub(tablet));
   await until(() => ada.channelNumber === 1);
-  const back = await restart(kv, 'Ada', broker); // it never saw the removal or the rotation
-  assert.equal(back.channelNumber, 0);
+  assert.equal(await kv.get('channel'), undefined, 'it was closed: it has not seen the rotation');
+  const back = await restart(kv, 'Ada', broker);
   await until(() => together(1, ada, back)); // a grant, from the sync it has with Ada in a room
 });
 

@@ -24,8 +24,8 @@ import {
 } from './crypto/identity-recovery.js';
 import { makeLinkGrant, makeLinkRequest, readLinkGrant, readLinkRequest } from './chat/devices.js';
 import {
-  CHAIN, CHANNEL, DeviceSync, RENDEZVOUS, SHARED, boxKeyKey, deviceKey, grantKey, joinedKey,
-  prefKey, readKey, roomKey, suggestAlias, uniqueAlias,
+  CHAIN, CHANNEL, CHANNELS_MAX, DeviceSync, RENDEZVOUS, SHARED, boxKeyKey, deviceKey, grantKey,
+  joinedKey, prefKey, readKey, roomKey, suggestAlias, uniqueAlias,
 } from './chat/device-sync.js';
 import { RendezvousDesk, RendezvousSeek } from './chat/rendezvous.js';
 import { ALIAS_MAX, isAlias } from './chat/envelope.js';
@@ -80,7 +80,8 @@ export class AppModel extends Emitter {
   #seenTimer = null;
   #seenSave = null;
   #ticks = 0;
-  #desk = null; // answers the calls of new devices (a device of a protected account)
+  #desks = []; // answer the calls of new devices (a device of a protected account): the current
+  //              rendezvous channel, and the ones of earlier sheets (they only say "replaced")
   #deskKey = '';
   #seek = null; // calls for a device that answers (a device that joined and has nothing yet)
   #joinState = null; // 'granted' | 'replaced' once a device answered us
@@ -167,9 +168,9 @@ export class AppModel extends Emitter {
   #brokersChanged(keys) {
     if (!keys.some((k) => k === 'brokers' || k === 'brokersEnabled')) return;
     for (const room of this.#allRooms()) room.refreshBrokers().catch(() => {});
-    this.#desk?.stop(); // the rendezvous channel too: begin again on the new brokers
+    this.#desks.forEach((desk) => desk.stop()); // the rendezvous channels too: begin again
     this.#seek?.stop();
-    [this.#desk, this.#deskKey, this.#seek] = [null, '', null];
+    [this.#desks, this.#deskKey, this.#seek] = [[], '', null];
     this.#syncRendezvous().catch((err) => console.error('rendezvous', err));
   }
 
@@ -324,7 +325,8 @@ export class AppModel extends Emitter {
     });
     const statements = [...this.#knownStatements(), made.statement];
     const gone = others.filter((pub) => !kept.includes(pub));
-    const patch = { [CHAIN]: proofText(statements), [RENDEZVOUS]: toB64u(made.rv) };
+    const channels = [made.rv, ...this.#rendezvousSecrets()].slice(0, CHANNELS_MAX);
+    const patch = { [CHAIN]: proofText(statements), [RENDEZVOUS]: channels.map((s) => toB64u(s)) };
     for (const pub of gone) patch[deviceKey(pub)] = null;
     // one write: the proof and the channel go together
     this.#broadcastSync(await this.sync.set(patch));
@@ -595,10 +597,14 @@ export class AppModel extends Emitter {
   }
 
   /** The rendezvous secret (32 bytes): the one Protect or Join kept, or the shared one. */
-  #rendezvousSecret() {
-    // the shared one first: a Replace on any device of the account makes a new one
+  #rendezvousSecret() { return this.#rendezvousSecrets()[0] ?? null; }
+
+  /** The rendezvous secrets: the current one first, then those of earlier sheets (a Replace
+   *  keeps the last few). The shared item first: a Replace on any device makes a new one. */
+  #rendezvousSecrets() {
     const shared = this.sync.value(RENDEZVOUS);
-    return shared ? fromB64u(shared) : this.identity.rendezvous ?? null;
+    if (shared) return [shared].flat().map((text) => fromB64u(text));
+    return this.identity.rendezvous ? [this.identity.rendezvous] : [];
   }
 
   /** A device of a protected account shares the proof and the rendezvous secret, so that every
@@ -620,27 +626,26 @@ export class AppModel extends Emitter {
   /** Call on the rendezvous channel (a device that joined and waits) or listen on it (a device
    *  of the account): what this device is decides, and a new secret moves the channel. */
   async #syncRendezvous() {
-    const secret = this.identity.cert ? this.#rendezvousSecret() : null;
+    const secrets = this.identity.cert ? this.#rendezvousSecrets() : [];
+    const secret = secrets[0] ?? null;
     const seeking = !!secret && this.awaitingGrant && !this.#joinState;
     if (!seeking && this.#seek) { this.#seek.stop(); this.#seek = null; }
-    const key = secret && !this.awaitingGrant ? toB64u(secret) : '';
+    const key = this.awaitingGrant ? '' : secrets.map((s) => toB64u(s)).join('|');
     if (key !== this.#deskKey) {
-      this.#desk?.stop();
-      [this.#desk, this.#deskKey] = [null, key];
-      if (key) {
-        const desk = new RendezvousDesk({
-          identity: this.identity, secret, settings: this.settings, WS: this.WS,
-          health: this.brokerHealth ?? null,
-          hooks: {
-            chain: () => this.#accountChain(),
-            refuses: (hello) => this.sync.value(deviceKey(toB64u(hello.pub))) === null, // removed
-            secret: () => this.#workingSecret(),
-            granted: (hello) => this.#granted(hello),
-          },
-        });
-        this.#desk = desk;
-        await desk.start();
-      }
+      this.#desks.forEach((desk) => desk.stop());
+      [this.#desks, this.#deskKey] = [[], key];
+      const hooks = {
+        chain: () => this.#accountChain(),
+        refuses: (hello) => this.sync.value(deviceKey(toB64u(hello.pub))) === null, // removed
+        secret: () => this.#workingSecret(),
+        granted: (hello) => this.#granted(hello),
+      };
+      const desks = key ? secrets.map((one, i) => new RendezvousDesk({
+        identity: this.identity, secret: one, settings: this.settings, WS: this.WS,
+        health: this.brokerHealth ?? null, hooks, staleOnly: i > 0,
+      })) : [];
+      this.#desks = desks;
+      for (const desk of desks) await desk.start();
     }
     if (seeking && !this.#seek) {
       const seek = new RendezvousSeek({
@@ -1004,7 +1009,7 @@ export class AppModel extends Emitter {
     clearInterval(this.#seenTimer);
     this.#seenTimer = null;
     this.#flushSeen().catch(() => {});
-    this.#desk?.stop();
+    this.#desks.forEach((desk) => desk.stop());
     this.#seek?.stop();
     for (const room of this.#allRooms()) room.stop();
   }
@@ -1317,7 +1322,7 @@ export class AppModel extends Emitter {
   async forgetLinking() {
     if (this.#forgotten) return;
     this.#forgotten = true;
-    this.#desk?.stop();
+    this.#desks.forEach((desk) => desk.stop());
     this.#seek?.stop();
     await this.kv.delete('delegate');
     await this.kv.delete('sync');

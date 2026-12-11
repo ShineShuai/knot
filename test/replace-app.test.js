@@ -4,7 +4,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CHAIN, RENDEZVOUS } from '../src/chat/device-sync.js';
+import { RendezvousDesk } from '../src/chat/rendezvous.js';
+import { verifyChain } from '../src/crypto/chain.js';
 import { replacePolicy } from '../src/crypto/replace.js';
+import { fromB64u } from '../src/util/bytes.js';
 import { PROTOCOL } from '../src/version.js';
 import { FakeBroker, until } from './fakes.js';
 import { applyDelegation } from '../src/crypto/delegation.js';
@@ -17,6 +20,10 @@ import {
 } from './join-kit.js';
 
 test.afterEach(stopAll);
+
+/** Do two devices hold the same rendezvous secrets (a list after a Replace)? */
+const sameSecrets = (a, b) => JSON.stringify(a.sync.value(RENDEZVOUS))
+  === JSON.stringify(b.sync.value(RENDEZVOUS));
 
 test('Replace: the kept device goes on, the left-out one starts over, rooms learn', async () => {
   const broker = new FakeBroker();
@@ -32,12 +39,15 @@ test('Replace: the kept device goes on, the left-out one starts over, rooms lear
   assert.equal(made.proof[0], oldProof[0], 'the proof goes on from the old one');
   assert.notEqual(made.code, code);
   assert.equal(ada.replacementsMade, 1);
-  assert.notEqual(ada.sync.value(RENDEZVOUS), oldRv, 'a new pair, a new channel');
+  const channels = ada.sync.value(RENDEZVOUS);
+  assert.equal(channels.length, 2, 'the new channel, then the one of the sheet it replaced');
+  assert.notEqual(channels[0], oldRv, 'a new pair, a new channel');
+  assert.equal(channels[1], oldRv);
   assert.deepEqual(ada.sync.value(CHAIN), made.proof);
   assert.deepEqual(ada.accountProof, made.proof);
   assert.deepEqual(ada.deviceRows().map((r) => r.pub).sort(), [pub(ada), pub(phone)].sort());
   // the kept device learns of it by the sync, without a word from its person
-  const sameChannel = () => phone.sync.value(RENDEZVOUS) === ada.sync.value(RENDEZVOUS);
+  const sameChannel = () => sameSecrets(phone, ada);
   await until(() => phone.replacementsMade === 1 && sameChannel());
   assert.deepEqual(phone.accountProof, made.proof);
   // the left-out device is told and starts over as a device of its own
@@ -97,19 +107,19 @@ test('Replace waits for devices that run an older protocol', async () => {
   assert.equal(ada.replacementsMade, 0);
 });
 
-test('a new device joins with the new sheet on the new channel; the old sheet fails', async () => {
+test('a new device joins on the new channel; a device with the old sheet is told', async () => {
   const broker = new FakeBroker();
   const { code, proof, ada, phone } = await trio(broker);
   const made = await ada.replaceAccount({
     code, passphrase: PASS, newPassphrase: NEW_PASS, keep: [pub(phone)], level: PROTOCOL,
   });
-  await until(() => phone.sync.value(RENDEZVOUS) === ada.sync.value(RENDEZVOUS));
+  await until(() => sameSecrets(phone, ada));
   const old = await joined(broker, { code, proof }, 'Old'); // the sheet that was replaced
   const laptop = await joined(broker, made, 'Laptop', { pass: NEW_PASS });
   await until(() => laptop.joinStatus === 'granted');
   assert.equal(laptop.replacementsMade, 1);
-  await new Promise((resolve) => setTimeout(resolve, 500)); // an answer would have come
-  assert.equal(old.awaitingGrant, true);
+  await until(() => old.joinStatus === 'replaced'); // on the channel of its own sheet, which stays
+  assert.equal(old.awaitingGrant, true, 'it has nothing, and gets nothing');
   assert.equal(old.sync.value('c:devices'), undefined);
   assert.equal(ada.joinedNotices.some((n) => n.name === 'Laptop'), true);
 });
@@ -134,11 +144,53 @@ test('a device linked before Protect learns the new channel and still answers', 
   const made = await ada.replaceAccount({
     code: sheet.code, passphrase: PASS, newPassphrase: NEW_PASS, keep: [pub(one)], level: PROTOCOL,
   });
-  const onNew = () => one.sync.value(RENDEZVOUS) === ada.sync.value(RENDEZVOUS);
+  const onNew = () => sameSecrets(one, ada);
   await until(() => one.replacementsMade === 1 && onNew());
   stop(ada); // only the device linked before Protect is online, and it is on the new channel
   const tablet = await joined(broker, made, 'Tablet', { pass: NEW_PASS });
   await until(() => tablet.joinStatus === 'granted');
   assert.equal(one.joinedNotices.some((n) => n.name === 'Tablet'), true);
   assert.deepEqual(tablet.accountProof, made.proof);
+});
+
+test('a sheet two replacements old is still told; the list of channels is short', async () => {
+  const broker = new FakeBroker();
+  const { code, proof, ada, phone } = await trio(broker);
+  const first = await ada.replaceAccount({
+    code, passphrase: PASS, newPassphrase: NEW_PASS, keep: [pub(phone)], level: PROTOCOL,
+  });
+  await until(() => phone.replacementsMade === 1);
+  await phone.replaceAccount({
+    code: first.code, passphrase: NEW_PASS, newPassphrase: PASS, keep: [pub(ada)], level: PROTOCOL,
+  });
+  await until(() => ada.replacementsMade === 2 && sameSecrets(ada, phone));
+  assert.equal(ada.sync.value(RENDEZVOUS).length, 3, 'now, and the two sheets before');
+  const old = await joined(broker, { code, proof }, 'Old'); // the very first sheet
+  await until(() => old.joinStatus === 'replaced');
+});
+
+test('the channel of a replaced sheet tells, and never grants', async () => {
+  const broker = new FakeBroker();
+  const sheet = await protectedAda(broker);
+  const { ada } = sheet;
+  stop(ada); // its own desks are off: only the one below is listening
+  const chain = (await verifyChain(fromB64u(ada.identity.cert.r), ada.identity.chain)).chain;
+  const asked = [];
+  const settings = { ...ada.settings, brokersEnabled: true, brokers: ['wss://fake'] };
+  const desk = new RendezvousDesk({
+    identity: ada.identity, secret: ada.identity.rendezvous, settings, WS: broker.ws(),
+    staleOnly: true,
+    hooks: {
+      chain: async () => chain, refuses: () => false,
+      secret: async () => { asked.push('secret'); return { secret: new Uint8Array(16), n: 0 }; },
+      granted: async () => asked.push('granted'),
+    },
+  });
+  await desk.start();
+  const phone = await joined(broker, sheet, 'Phone'); // a current sheet: it would be let in
+  await until(() => phone.joinStatus === 'waiting');
+  await new Promise((resolve) => setTimeout(resolve, 600)); // an answer would have come by now
+  desk.stop();
+  assert.deepEqual(asked, []);
+  assert.equal(phone.awaitingGrant, true);
 });

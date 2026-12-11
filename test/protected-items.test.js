@@ -92,3 +92,16 @@ test('the box key of a device and a grant for a device have a fixed shape', asyn
   await s.merge({ [grantKey(to, from)]: stamp(newer, Date.now() + 1000) });
   assert.equal(s.value(grantKey(to, from)).n, 2);
 });
+
+test('the rendezvous item is one secret or a short list, the current one first', async () => {
+  const s = await sync();
+  const one = (c) => c.repeat(43);
+  await s.set({ [RENDEZVOUS]: [one('A'), one('B'), one('C'), one('D')] });
+  assert.equal(s.value(RENDEZVOUS).length, 4);
+  await assert.rejects(s.set({ [RENDEZVOUS]: [] }), /invalid/);
+  await assert.rejects(s.set({ [RENDEZVOUS]: [one('A'), 'short'] }), /invalid/);
+  const five = Array(5).fill(one('A'));
+  await assert.rejects(s.set({ [RENDEZVOUS]: five }), /invalid/, 'at most four');
+  await s.set({ [RENDEZVOUS]: one('E') });
+  assert.equal(s.value(RENDEZVOUS), one('E'), 'a single secret is still one');
+});

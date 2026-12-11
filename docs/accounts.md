@@ -232,10 +232,14 @@ nor itself. The notice is kept in `joined` and goes when the device is removed.
   out. The other devices of the account get all of it by the sync; no one types anything. The
   statement goes into every room (`Room.publishChain`) and into the device channel. The stamp
   is above everything seen in the rooms, so what a retired device wrote before it still counts.
-- **The new channel.** `#rendezvousSecret` prefers the shared `h:rv`, so every device moves to the
-  rendezvous channel of the new pair; a new device with the new sheet meets them there. A device
-  with the old sheet calls on the old channel, where nobody answers any more (the waiting screen
-  says to check that the sheet is the newest).
+- **The new channel.** `#rendezvousSecrets` prefers the shared `h:rv`, so every device moves to the
+  rendezvous channel of the new pair; a new device with the new sheet meets them there. `h:rv` is
+  then a list: the new secret first, then those of the last three sheets (`CHANNELS_MAX` 4). The
+  devices go on listening on those channels, but only to say "replaced" (`RendezvousDesk`
+  `staleOnly`: a call there is answered with `stale` and never with the working secret), so a
+  person who types an old sheet on a new device is told, and does not wait for ever. A sheet older
+  than three replacements is no longer listened for (the waiting screen still says to check that
+  the sheet is the newest).
 - **Devices left out** hear `d:<own key> = null` and start over as a device of their own (as
   after Remove); a device that never meets another one still has its certificate refused by the
   rooms, which hold the statement.

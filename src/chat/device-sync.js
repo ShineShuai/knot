@@ -98,8 +98,8 @@ const validValue = (key, v) => {
     return one(v) || (list && v.every(one));
   }
   if (key === CHAIN) return isList(v, MAX_STATEMENTS, statementText) && v.length > 0;
-  if (BOXKEY.test(key)) return validBoxKey(v);
-  if (GRANT.test(key)) return validGrant(v);
+  if (BOXKEY.test(key)) return v === null || validBoxKey(v); // null: its device is gone
+  if (GRANT.test(key)) return v === null || validGrant(v); // null: used up, or its device is gone
   if (JOINED.test(key)) return isAlias(v) && v.length > 0;
   if (DEVICE.test(key)) return v === null || isAlias(v);
   if (ROOM.test(key)) return validRoom(v);

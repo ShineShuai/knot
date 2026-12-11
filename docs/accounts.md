@@ -286,6 +286,12 @@ and `w:`. Design D10 and section 6.
   saved secret and rotates again.
 - **A device that joins later** is given the secret as it is now (the rendezvous answer carries
   `n`), and keeps it in its store, not as an item.
+- **What is dropped.** Items cannot be deleted, so what is no longer needed gets the value `null`
+  (`b:` and `w:` accept it; the mark `j:` stays). A device that is removed or leaves: its box key
+  and the grants to it and from it, written by whoever sees it go (`#tombstones`; the remover
+  writes them in the same write as the removal). A device's own grants of a number below the one
+  it uses: nobody else can open them and a higher number always wins (`#dropUsedGrants`, after it
+  applied or made a rotation). The highest-number grants stay until a later rotation passes them.
 - **What is not covered.** A device that leaves by itself (`leaveLink`) does not cause one; a
   recovery code carries the channel of the day it was made; a device that missed the change and
   shares no room with the others finds nobody on the old channel and has to join again.

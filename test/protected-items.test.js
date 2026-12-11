@@ -78,7 +78,6 @@ test('the box key of a device and a grant for a device have a fixed shape', asyn
   const grant = { n: 1, box: 'X'.repeat(102), sig: 'S'.repeat(86) };
   await assert.rejects(s.set({ [boxKeyKey(to)]: { ...box, extra: 1 } }), /invalid/);
   await assert.rejects(s.set({ [boxKeyKey(to)]: { k: 'short', g: box.g } }), /invalid/);
-  await assert.rejects(s.set({ [boxKeyKey(to)]: null }), /invalid/);
   await assert.rejects(s.set({ [grantKey(to, from)]: { ...grant, n: 0 } }), /invalid/);
   await assert.rejects(s.set({ [grantKey(to, from)]: { ...grant, box: 'short' } }), /invalid/);
   await assert.rejects(s.set({ [grantKey(to, from)]: { ...grant, n: 1.5 } }), /invalid/);
@@ -87,6 +86,14 @@ test('the box key of a device and a grant for a device have a fixed shape', asyn
   assert.deepEqual(s.value(boxKeyKey(to)), box);
   assert.deepEqual(s.keys(`w:${to}:`), [grantKey(to, from)]);
   assert.deepEqual(s.keys(`w:${from}:`), [], 'only the ones for that device');
+  // an item cannot be deleted, so one that is used up or whose device is gone gets the value null
+  await s.set({ [boxKeyKey(to)]: null, [grantKey(to, from)]: null });
+  assert.equal(s.value(boxKeyKey(to)), null);
+  assert.equal(s.value(grantKey(to, from)), null);
+  assert.equal(s.has(grantKey(to, from)), true);
+  await assert.rejects(s.set({ [joinedKey(to)]: null }), /invalid/, 'a mark of joining stays');
+  await s.set({ [grantKey(to, from)]: grant });
+  assert.equal(s.value(grantKey(to, from)).n, 1, 'and a newer grant replaces the null');
   // another device's newer item replaces it (not once, like `j:`)
   const newer = { ...grant, n: 2 };
   await s.merge({ [grantKey(to, from)]: stamp(newer, Date.now() + 1000) });

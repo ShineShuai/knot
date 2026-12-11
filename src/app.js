@@ -327,7 +327,9 @@ export class AppModel extends Emitter {
     const gone = others.filter((pub) => !kept.includes(pub));
     const channels = [made.rv, ...this.#rendezvousSecrets()].slice(0, CHANNELS_MAX);
     const patch = { [CHAIN]: proofText(statements), [RENDEZVOUS]: channels.map((s) => toB64u(s)) };
-    for (const pub of gone) patch[deviceKey(pub)] = null;
+    for (const pub of gone) {
+      Object.assign(patch, { [deviceKey(pub)]: null }, this.#tombstones(pub));
+    }
     // one write: the proof and the channel go together
     this.#broadcastSync(await this.sync.set(patch));
     await new Promise((resolve) => setTimeout(resolve, 200)); // the retired hear it first
@@ -489,11 +491,40 @@ export class AppModel extends Emitter {
     const now = this.#channelNow();
     const current = now && { secret: fromB64u(now.s), n: now.n };
     const best = await betterChannel(current, ...found);
-    if (!best || best === current) return false;
+    if (!best || best === current) {
+      await this.#dropUsedGrants();
+      return false;
+    }
     await this.#saveChannel({ s: toB64u(best.secret), n: best.n });
     await this.#syncChannel();
     this.emit('channel');
+    await this.#dropUsedGrants();
     return true;
+  }
+
+  /** The box key and the grants that concern a device that is gone, as the writes that drop them
+   *  (`null`: an item cannot be deleted, its value can be). Only what is still there. */
+  #tombstones(pub) {
+    const patch = {};
+    const box = boxKeyKey(pub);
+    if (this.sync.value(box)) patch[box] = null;
+    for (const key of this.sync.keys('w:')) {
+      const [to, from] = [key.slice(2, 45), key.slice(46)];
+      if ((to === pub || from === pub) && this.sync.value(key)) patch[key] = null;
+    }
+    return patch;
+  }
+
+  /** Grants for this device of a number below the one in use are used up: nobody else can open
+   *  them, and a higher number always wins. Written as nulls, once they are behind us. */
+  async #dropUsedGrants() {
+    const now = this.#channelNow();
+    if (!now) return;
+    const patch = {};
+    for (const key of this.sync.keys(`w:${this.#ownPub}:`)) {
+      if (this.sync.value(key)?.n < now.n) patch[key] = null;
+    }
+    if (Object.keys(patch).length) this.#broadcastSync(await this.sync.set(patch));
   }
 
   /** Change the working secret for `to` (keys of devices that stay) once each of them has
@@ -560,6 +591,7 @@ export class AppModel extends Emitter {
     await new Promise((resolve) => setTimeout(resolve, 200)); // the frames are out before we move
     await this.#syncChannel();
     this.emit('channel');
+    await this.#dropUsedGrants(); // the grants that were for us before are behind us now
   }
 
   // ---- new devices of a protected account: the rendezvous channel (design 5.2) ---------------
@@ -1051,7 +1083,10 @@ export class AppModel extends Emitter {
       return;
     }
     for (const [key, item] of Object.entries(accepted)) { // a device of ours was unlinked
-      if (key.startsWith('d:') && item.v === null) await this.#forgetDevice(key.slice(2));
+      if (!key.startsWith('d:') || item.v !== null) continue;
+      await this.#forgetDevice(key.slice(2));
+      const patch = this.#tombstones(key.slice(2)); // what only that device could use
+      if (Object.keys(patch).length) this.#broadcastSync(await this.sync.set(patch));
     }
     if (CHANNEL in accepted) await this.#syncChannel();
     const some = (prefix) => Object.keys(accepted).some((key) => key.startsWith(prefix));
@@ -1118,7 +1153,8 @@ export class AppModel extends Emitter {
     if (!row || row.original || row.self) throw new Error('That device cannot be unlinked here');
     // Tell everyone, the device itself first among them if it is around: it goes back to being
     // a device of its own. Then close its links and write the unlink where rooms keep it.
-    this.#broadcastSync(await this.sync.set({ [deviceKey(devicePub)]: null }));
+    const gone = { [deviceKey(devicePub)]: null, ...this.#tombstones(devicePub) };
+    this.#broadcastSync(await this.sync.set(gone));
     await new Promise((resolve) => setTimeout(resolve, 200));
     this.#deviceRoom?.dropDevice(devicePub);
     for (const room of this.rooms.values()) await room.unlinkDevice(devicePub).catch(() => {});

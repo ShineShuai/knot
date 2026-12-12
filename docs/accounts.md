@@ -373,3 +373,14 @@ to level 6 does for people still on level 5:
   where nobody protects and nobody changes keys goes on exactly as before.
 - **Before a rekey** the owner is told which members online are on an older app (the Unlink dialog,
   and a question on the owner's tap on a request). Members that are offline cannot be known.
+
+## A removed device stays removed
+
+`DeviceSync.merge` (`beats`): a `d:<device key> = null` is final. A name written after the removal,
+by the removed device with a later stamp or by one that had not heard, does not undo it, and a
+removal wins over a rename whatever the stamps; a local write of a name over a removal is
+ignored too. Reason: a device that is removed does not come back with the same key (leaving
+makes a new one), so nothing is lost, and the device list, the grants (`#applyGrants` takes only
+senders whose `d:` is a name) and the rotation can rely on it. This is what stops a removed device
+that is still connected from writing itself back. It does not stop a current device from removing
+another one: any device of the account may, as before.

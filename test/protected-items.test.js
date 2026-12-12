@@ -112,3 +112,30 @@ test('the rendezvous item is one secret or a short list, the current one first',
   await s.set({ [RENDEZVOUS]: one('E') });
   assert.equal(s.value(RENDEZVOUS), one('E'), 'a single secret is still one');
 });
+
+test('a withdrawn device stays withdrawn: a later name does not bring it back', async () => {
+  const s = await sync();
+  const key = `d:${PUB}`;
+  await s.set({ [key]: 'Phone' });
+  await s.set({ [key]: null });
+  assert.equal(s.value(key), null);
+  // the removed device writes itself back with a newer stamp, or a device that had not heard does
+  assert.deepEqual(await s.merge({ [key]: stamp('Phone', Date.now() + 60_000) }), {});
+  assert.equal(s.value(key), null);
+  assert.deepEqual(await s.set({ [key]: 'Phone again' }), {}, 'nor can a local write');
+  assert.equal(s.value(key), null);
+  // the other way round: the name arrived first, with a newer stamp, then the removal with an
+  // older one: the removal wins
+  const other = await sync('dev3');
+  const k2 = `d:${'C'.repeat(43)}`;
+  await other.merge({ [k2]: stamp('Tablet', Date.now() + 5000) });
+  assert.equal(other.value(k2), 'Tablet');
+  assert.deepEqual(Object.keys(await other.merge({ [k2]: stamp(null, Date.now() - 5000) })), [k2]);
+  assert.equal(other.value(k2), null);
+  // two withdrawals change nothing; a rename of a device that is there still works
+  assert.deepEqual(await other.merge({ [k2]: stamp(null, Date.now() + 9000) }), {});
+  await other.set({ [`d:${'D'.repeat(43)}`]: 'Mac' });
+  const mac = `d:${'D'.repeat(43)}`;
+  const renamed = await other.merge({ [mac]: stamp('Mac mini', Date.now() + 90_000) });
+  assert.deepEqual(Object.keys(renamed), [mac]);
+});

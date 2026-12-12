@@ -133,6 +133,9 @@ test('a grant from a device that is not one of ours, or was removed, is not take
   const gone = tablet.identity;
   const withdrawn = { v: null, ms: Date.now() + 1000, c: 0, by: 'zz' };
   await phone.sync.merge({ [deviceKey(pub(tablet))]: withdrawn });
+  // the removed device writes its name back with a later stamp: the removal stays
+  const back = { v: 'Tablet', ms: Date.now() + 9000, c: 0, by: 'zz' };
+  assert.deepEqual(await phone.sync.merge({ [deviceKey(pub(tablet))]: back }), {});
   await phone.sync.merge({ [key(gone)]: await grantFrom(gone) });
   const { kv } = phone;
   stop(phone);

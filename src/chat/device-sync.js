@@ -107,6 +107,23 @@ const validValue = (key, v) => {
   if (PREF.test(key)) return validPref(v);
   return !!CHECKS[key]?.(v);
 };
+/** Does the incoming `item` replace `mine` (undefined: none yet) for `key`? Most keys: the newer
+ *  stamp. A read mark and the proof only move forward, a mark of joining is written once, and a
+ *  device that was withdrawn stays withdrawn: it does not come back with the same key (leaving
+ *  makes a new one), so a name written after the removal, by the removed device or by one that
+ *  had not heard, must not undo it, and a removal wins over a rename whatever the stamps. */
+function beats(key, item, mine) {
+  if (!mine) return true;
+  if (READ.test(key)) return compareStamps(item.v, mine.v) > 0;
+  if (key === CHAIN) return item.v.length > mine.v.length;
+  if (JOINED.test(key)) return false;
+  if (DEVICE.test(key)) {
+    if (item.v === null) return mine.v !== null;
+    return mine.v !== null && newer(item, mine) > 0;
+  }
+  return newer(item, mine) > 0;
+}
+
 const known = (key) => SHARED.includes(key) || DEVICE.test(key) || ROOM.test(key)
   || READ.test(key) || PREF.test(key) || JOINED.test(key) || BOXKEY.test(key) || GRANT.test(key)
   || [CHANNEL, RENDEZVOUS, CHAIN].includes(key);
@@ -202,6 +219,7 @@ export class DeviceSync extends Emitter {
       if (READ.test(key) && now && compareStamps(v, now) <= 0) continue; // only moves forward
       if (key === CHAIN && now && v.length <= now.length) continue; // so does the proof
       if (JOINED.test(key) && now !== undefined) continue; // written once
+      if (DEVICE.test(key) && now === null && v !== null) continue; // a removal is final
       const { ms, c } = this.#hlc.tick();
       changed[key] = { v, ms, c, by: this.deviceId };
     }
@@ -234,10 +252,7 @@ export class DeviceSync extends Emitter {
     const accepted = {};
     for (const [key, item] of Object.entries(incoming)) {
       const mine = this.#items[key];
-      const wins = READ.test(key) ? !mine || compareStamps(item.v, mine.v) > 0
-        : key === CHAIN ? !mine || item.v.length > mine.v.length // the longer proof
-          : !mine || (JOINED.test(key) ? false : newer(item, mine) > 0);
-      if (wins) accepted[key] = item;
+      if (beats(key, item, mine)) accepted[key] = item;
       this.#hlc.observe(item);
     }
     return this.#take(accepted, false);

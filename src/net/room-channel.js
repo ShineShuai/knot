@@ -102,6 +102,8 @@ export class RoomChannel extends Emitter {
       if (id !== this.selfId) this.emit('presence', {
         id, pub: bytes, name: String(name).slice(0, 32), pv: level,
         ...(member ? { member, device: cert.n } : {}), ...(alias ? { alias } : {}),
+        // a certificate of a later generation is for the room to check: it has the chains
+        ...(!member && cert?.g && cert.d === pub ? { cert } : {}),
         ...(build ? { app: build } : {}),
       });
     } catch { /* malformed presence from a room member: ignore */ }

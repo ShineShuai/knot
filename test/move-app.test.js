@@ -8,8 +8,10 @@ import { proofBytes } from '../src/crypto/protect.js';
 import { MemoryKV } from '../src/store/kv.js';
 import { collect, countOf, restore } from '../src/store/backup.js';
 import { PROTOCOL } from '../src/version.js';
-import { FakeBroker } from './fakes.js';
-import { NEW_PASS, PASS, open, restart, stop, stopAll } from './join-kit.js';
+import { FakeBroker, until } from './fakes.js';
+import {
+  NEW_PASS, PASS, joinByLink, open, restart, stop, stopAll, textsOf,
+} from './join-kit.js';
 
 test.afterEach(stopAll);
 
@@ -120,4 +122,40 @@ test('a device whose account was closed by a Move learns it by the sync', async 
   assert.equal(ada.accountEnded, true);
   const again = await restart(kv, 'Ada', broker); // after a restart it is still closed
   assert.equal(again.accountEnded, true);
+});
+
+test('after a Move the new account knocks at others\' rooms, and they talk again', async () => {
+  const broker = new FakeBroker();
+  const { code, kv, ada } = await adaWithClub(broker);
+  const olgaKv = new MemoryKV();
+  const olga = await open(await loadIdentity(olgaKv), olgaKv, 'Olga', broker);
+  const theirs = await olga.createRoom('Theirs');
+  await joinByLink(broker, theirs, ada, 'Ada'); // the old account is a member there
+  await until(() => theirs.roster.isMember(ada.identity.member), 8000);
+  const old = ada.identity.member;
+  const fresh = await ada.makeMoveAccount({ newPassphrase: NEW_PASS });
+  await ada.moveAway({ code, passphrase: PASS, to: fresh.member });
+  const snapshot = await collect(kv);
+  await ada.resetDevice({ oldMember: old, newMember: fresh.member, proof: fresh.proof });
+  const blank = await open(await applyDelegation(await loadIdentity(kv), kv), kv, 'Ada', broker);
+  await blank.joinAccount({
+    code: fresh.code, passphrase: NEW_PASS, proof: proofBytes(fresh.proof), alias: 'Mac',
+    first: true,
+  });
+  await blank.moveToRestore();
+  await restore(kv, snapshot);
+  stop(blank);
+  const back = await restart(kv, 'Ada', broker); // a device of a later generation
+  const mine = [...back.rooms.values()].find((r) => r.label === 'Theirs');
+  await until(() => mine.unadmitted, 15_000); // the new account is not a member there yet
+  await until(() => theirs.joinRequests.length === 1, 25_000);
+  const [ask] = theirs.joinRequests;
+  assert.equal(ask.greeting, `rejoining, was ${old}`);
+  assert.equal(ask.id, fresh.member, 'it asks as the new account');
+  await theirs.approveJoin(ask.id);
+  await until(() => !mine.unadmitted, 10_000);
+  await theirs.sendText('welcome back');
+  await until(() => textsOf(mine).includes('welcome back'), 10_000);
+  await mine.sendText('glad to be back');
+  await until(() => textsOf(theirs).includes('glad to be back'), 10_000);
 });

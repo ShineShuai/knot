@@ -384,3 +384,28 @@ makes a new one), so nothing is lost, and the device list, the grants (`#applyGr
 senders whose `d:` is a name) and the rotation can rely on it. This is what stops a removed device
 that is still connected from writing itself back. It does not stop a current device from removing
 another one: any device of the account may, as before.
+
+## Join links with a certificate of a later generation
+
+`chat/lobby.js` (`memberOfCert`), `OwnerDesk` (the grant), `Room.statementEnvelopesFor`,
+`Room.#chainedMember` (presence), `AppModel.completeJoin`, `chat/account-chains.js`
+(`chainsOfEnvelopes`).
+
+A device of a protected account has a certificate of a generation, which only checks against the
+account's statements. Everything that passes a certificate on the brokers carries them now:
+
+- **The request** (`makeRequest`), **the answer** (`makeGrant`, `makeDeny`): `chain`, the statements
+  the device knows (`identity.statements()`, the model's latest), next to `cert`. The reader checks
+  the certificate against them (`memberOfCert`) and refuses one that they retire. Before this a
+  protected account could neither ask to join a room by link nor let anyone in: the request was
+  never seen and the answer never read.
+- **The grant's payload** carries `statements`: the `replace` envelopes of the accounts that signed
+  the admin envelopes in it (at most 40). The joiner learns them first (`completeJoin`), and a grant
+  vouched for by a moderator is checked with them (`vouched`; it also awaits the check of the
+  `admit`, which it did not before).
+- **Presence** (`room-channel.js` passes the certificate on, `Room.#onPresence`): a device with a
+  certificate of a later generation is known as its account's member when the room holds that
+  account's chain, so the owner of a room that a protected account owns counts as online without a
+  link, and a member who started over can knock (`#knockAgain`).
+- **A Move's rejoin** in rooms that others own uses the same request: it asks as the new account
+  (`rejoining, was <old id>`) with its chain.

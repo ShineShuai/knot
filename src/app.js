@@ -96,6 +96,8 @@ export class AppModel extends Emitter {
     super();
     Object.assign(this, { kv, identity, settings, WS, linkFactory, callEnv, brokerHealth });
     this.iceServers = iceServers;
+    // what a join request or answer carries to show a certificate of a later generation is ours
+    identity.statements = () => this.#knownStatements();
     this.sync = new DeviceSync({ kv, settings, deviceId: identity.id });
     this.#times = new DeviceSeen(toB64u(identity.pub));
     this.sync.on('change', (keys, local) => {
@@ -1439,9 +1441,13 @@ export class AppModel extends Emitter {
   }
 
   /** The owner said yes: open the room, with the approval that came with the grant. */
-  async completeJoin({ secret, label, admit, chain, founder, epoch }) {
+  async completeJoin({ secret, label, admit, chain, founder, epoch, statements }) {
     if (epoch) await this.kv.put(`epoch:${(await deriveRoomKeys(secret)).id}`, epoch);
     const room = await this.addRoom(secret, label, founder);
+    // the statements first: the admin envelopes of a device of a later generation need them
+    for (const env of Array.isArray(statements) ? statements.slice(0, 40) : []) {
+      await room.receiveAdmin(env).catch(() => {});
+    }
     // The member list as the owner has it (every envelope is checked like one from a peer).
     for (const env of Array.isArray(chain) ? chain.slice(0, 200) : []) {
       await room.receiveAdmin(env).catch(() => {});

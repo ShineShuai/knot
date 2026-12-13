@@ -1,6 +1,7 @@
 // Helpers for the tests that run a protected account over a fake broker: devices that start,
 // restart (what main.js does before the model), protect, join and are stopped afterwards.
 import { AppModel } from '../src/app.js';
+import { JoinRequest } from '../src/chat/join.js';
 import { DEFAULTS } from '../src/config.js';
 import { applyDelegation } from '../src/crypto/delegation.js';
 import { loadIdentity } from '../src/crypto/identity.js';
@@ -20,12 +21,14 @@ export const stopAll = () => models.splice(0).forEach((m) => m.stop());
 export const stop = (...ms) => ms.forEach((m) => m.stop());
 
 export async function open(identity, kv, name, broker, extra = {}) {
+  // `linkFactory` in `extra`: for a device that cannot link
+  const { linkFactory = () => new FakeLink(), ...more } = extra;
   const settings = {
-    ...DEFAULTS, name, brokersEnabled: true, brokers: ['wss://fake'], ...extra,
+    ...DEFAULTS, name, brokersEnabled: true, brokers: ['wss://fake'], ...more,
     gatherTimeoutMs: 10, presenceIntervalMs: 60, connectTimeoutMs: 2000, messagesPerSecond: 1000,
   };
   const model = new AppModel({
-    kv, identity, settings, iceServers: () => [], linkFactory: () => new FakeLink(),
+    kv, identity, settings, iceServers: () => [], linkFactory,
     WS: broker.ws(),
   });
   await model.load();
@@ -74,4 +77,25 @@ export async function trio(broker) {
   await until(() => [ada, phone, tablet].every((m) => m.deviceRows().length === 3));
   await until(() => ada.replaceGate({ level: PROTOCOL }).ok);
   return { ...sheet, phone, tablet };
+}
+
+/** The texts of a room, as the people in it see them. */
+export const textsOf = (room) => room.log.list()
+  .filter((e) => e.kind === 'text').map((e) => e.body);
+
+/** `guest` (a model) asks the owner of `home` for a place through the lobby, the owner says yes;
+ *  resolves to the guest's room. */
+export async function joinByLink(broker, home, guest, name) {
+  const { lobbySecret, ownerId } = await home.joinLinkParts();
+  const ask = new JoinRequest({
+    identity: guest.identity, lobbySecret, ownerId, name, greeting: 'hi',
+    settings: guest.settings, WS: broker.ws(),
+  });
+  const approved = new Promise((resolve) => ask.on('approved', resolve));
+  await ask.start();
+  await until(() => home.joinRequests.some((q) => q.name === name), 8000);
+  await home.approveJoin(home.joinRequests.find((q) => q.name === name).id);
+  const grant = await approved;
+  ask.stop();
+  return guest.completeJoin(grant);
 }

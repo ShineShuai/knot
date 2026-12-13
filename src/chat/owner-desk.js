@@ -8,7 +8,9 @@ import { randomBytes, sha256, toB64u } from '../util/bytes.js';
 import {
   admitBody, recoverBody, recoveryBody, rekeyBody, revokeBody, transferBody,
 } from './envelope.js';
-import { lobbyKeys, lobbySecretOf, makeDeny, makeGrant, readRequest } from './lobby.js';
+import {
+  STATEMENT_ENVELOPES_MAX, lobbyKeys, lobbySecretOf, makeDeny, makeGrant, readRequest,
+} from './lobby.js';
 import { encodeRecoveryCode } from './recovery.js';
 
 const MAX_JOIN_REQUESTS = 50;
@@ -173,9 +175,10 @@ export class OwnerDesk {
     const epoch = n ? { n, s: toB64u(epochSecret) } : null;
     // The whole member list, not only their own admission: they may be the only one who has it
     // when the owner is offline, and a member who lacks any part of it refuses their messages.
-    const payload = {
-      secret, label, admit, chain: roster.prefix(GRANT_CHAIN_BYTES), founder: roster.founder, epoch,
-    };
+    const chain = roster.prefix(GRANT_CHAIN_BYTES);
+    // the statements of the accounts that signed it: a joiner cannot verify theirs without them
+    const statements = this.room.statementEnvelopesFor([...chain, admit], STATEMENT_ENVELOPES_MAX);
+    const payload = { secret, label, admit, chain, founder: roster.founder, epoch, statements };
     await this.#lobby?.sendSignal(req.device, await makeGrant(
       this.room.identity,
       { lobbyId: this.#lobbyId, to: req.device, boxPub: req.boxPub, payload },

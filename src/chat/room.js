@@ -424,6 +424,19 @@ export class Room extends Emitter {
   removeModerator(id) { return this.#desk.setRole(id, 'member'); }
   removeMember(id) { return this.#desk.removeMember(id); }
 
+  /** The `replace` envelopes of the accounts that signed `envs` with a certificate of a later
+   *  generation (at most `limit`): what someone who joins needs to verify those. */
+  statementEnvelopesFor(envs, limit = 40) {
+    const roots = new Set(envs.map((env) => (env?.cert?.g === undefined ? null : env.cert.r)));
+    roots.delete(null);
+    if (!roots.size) return [];
+    return this.log.where((env) => {
+      if (env.kind !== REPLACE) return false;
+      const st = statementOf(env.body);
+      return !!st && roots.has(toB64u(st.r));
+    }).slice(0, limit);
+  }
+
   /** Owner: admit the member `id` (their account id) without a request, as the first step of a
    *  handover (Move); resolves to the envelope, or null if they are one already. */
   admitMember(id, name) { return this.#desk.admit(id, name); }
@@ -2059,7 +2072,21 @@ export class Room extends Emitter {
     });
   }
 
-  async #onPresence({ id, pub, name, member, device, alias, pv, app }) {
+  /** The member a certificate of a later generation speaks for, if the account's chain is
+   *  known here and the certificate is not retired by it; otherwise undefined. */
+  async #chainedMember(cert, pub) {
+    if (!certGShape(cert) || cert.d !== toB64u(pub)) return undefined;
+    const chain = await this.#chains.chainOf(cert.r);
+    if (!chain || !this.#chains.onChosen(cert.r, cert.g.k, cert.g.h)) return undefined;
+    const read = await verifyCertG(cert, chain);
+    return read && !read.retired ? read.member : undefined;
+  }
+
+  async #onPresence({ id, pub, name, member: proven, cert, device: named, alias, pv, app }) {
+    // a protected account's device: its member comes from the chain we hold, not from the
+    // certificate alone (the owner of a room is known by it, so a member can knock again)
+    const member = proven ?? (cert ? await this.#chainedMember(cert, pub) : undefined);
+    const device = named ?? (member && cert ? cert.n : undefined);
     if (this.roster?.revoked.has(member ?? id)) return;
     if (member && this.#isUnlinked({ d: toB64u(pub) }, member)) return; // a withdrawn device
     if (member || alias) this.#multi.add(member ?? id);

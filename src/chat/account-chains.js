@@ -10,6 +10,7 @@ import {
   ChainCache, parseStatement, retiredBy, rootHash, rootRetiredAt, verifyChain,
 } from '../crypto/chain.js';
 import { peerIdOf } from '../crypto/identity.js';
+import { statementOf } from './envelope.js';
 import { fromB64u, sha256, toB64u } from '../util/bytes.js';
 
 const MAX_HELD = 2000; // statements held by one room: they are kept forever
@@ -223,4 +224,15 @@ export class AccountChains {
     }
     return Object.keys(out).length ? out : null;
   }
+}
+
+/** The chains of the accounts that wrote the envelopes `envs`, from the `replace` envelopes among
+ *  them (a message of a device of generation 1 or later only verifies against the chain of its
+ *  account). A statement that does not check out is left out, and what depends on it with it. */
+export async function chainsOfEnvelopes(envs) {
+  const chains = new AccountChains({ perDay: Infinity });
+  const statements = envs.map((env) => (env?.kind === 'replace' ? statementOf(env.body) : null))
+    .filter(Boolean).sort((a, b) => a.n - b.n);
+  for (const st of statements) await chains.add(st.bytes, { load: true }).catch(() => {});
+  return chains;
 }
